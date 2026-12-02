@@ -928,7 +928,7 @@ export default function LmsClassroom({
               </button>
             </div>
 
-            {isVideoPlayingInApp && embedInfo ? (
+            {isVideoPlayingInApp && embedInfo && embedInfo.embedUrl ? (
               <div className="rounded-xl border border-slate-700/60 overflow-hidden bg-slate-950 text-white shadow-xl">
                 {/* Playing Header Bar */}
                 <div className="px-3 py-2 bg-slate-900 border-b border-slate-800 flex items-center justify-between">

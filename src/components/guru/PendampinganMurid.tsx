@@ -1169,12 +1169,16 @@ export default function PendampinganMurid({
                       className="bg-slate-50/80 rounded-xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-md transition-all flex flex-col group"
                     >
                       {/* Photo Container with Hover Overlay */}
-                      <div className="relative h-44 w-full bg-slate-900 overflow-hidden">
-                        <img
-                          src={foto.fotoUrl}
-                          alt={foto.judul}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                        />
+                      <div className="relative h-44 w-full bg-slate-900 overflow-hidden flex items-center justify-center">
+                        {foto.fotoUrl ? (
+                          <img
+                            src={foto.fotoUrl}
+                            alt={foto.judul}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          />
+                        ) : (
+                          <Image className="w-10 h-10 text-slate-600" />
+                        )}
                         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent opacity-90 group-hover:opacity-100 transition-opacity" />
 
                         {/* Top Badges */}
@@ -1865,7 +1869,11 @@ export default function PendampinganMurid({
             </div>
 
             <div className="w-full max-h-[60vh] bg-black flex items-center justify-center overflow-hidden">
-              <img src={previewFoto.fotoUrl} alt={previewFoto.judul} className="max-w-full max-h-[60vh] object-contain" />
+              {previewFoto.fotoUrl ? (
+                <img src={previewFoto.fotoUrl} alt={previewFoto.judul} className="max-w-full max-h-[60vh] object-contain" />
+              ) : (
+                <div className="py-12 text-slate-400 text-xs">Foto tidak tersedia</div>
+              )}
             </div>
 
             <div className="p-4 bg-white space-y-3">
@@ -2176,7 +2184,11 @@ export default function PendampinganMurid({
                       filteredFotoList.map((f, idx) => (
                         <div key={f.id} className="border border-slate-300 rounded-lg p-3 bg-white space-y-2 break-inside-avoid">
                           <div className="w-full h-40 rounded border border-slate-200 overflow-hidden bg-slate-100 flex items-center justify-center">
-                            <img src={f.fotoUrl} alt={f.judul} className="w-full h-full object-cover" />
+                            {f.fotoUrl ? (
+                              <img src={f.fotoUrl} alt={f.judul} className="w-full h-full object-cover" />
+                            ) : (
+                              <span className="text-[10px] text-slate-400">Tanpa foto</span>
+                            )}
                           </div>
                           <div className="space-y-1 text-left">
                             <div className="flex items-center justify-between text-[10px] text-slate-600 font-bold border-b border-slate-100 pb-1">

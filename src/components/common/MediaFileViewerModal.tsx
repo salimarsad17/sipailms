@@ -182,13 +182,18 @@ export default function MediaFileViewerModal({
     /\.(mp4|webm|ogg|mov|m4v)(?:\?|$)/i.test(rawVideoUrl);
 
   const directCandidate = hasDirectVideoFile ? (data?.fileDataUrl || rawVideoUrl) : "";
-  const activeVideoSrc = resolvedDirectVideoUrl || directCandidate;
+  const activeVideoSrc = (
+    isIndexedDbVideoUrl(directCandidate)
+      ? resolvedDirectVideoUrl
+      : resolvedDirectVideoUrl || directCandidate
+  ).trim();
 
   useEffect(() => {
     let active = true;
     if (isIndexedDbVideoUrl(directCandidate)) {
+      setResolvedDirectVideoUrl("");
       resolveVideoBlobUrl(directCandidate).then((url) => {
-        if (active) setResolvedDirectVideoUrl(url);
+        if (active) setResolvedDirectVideoUrl(url || "");
       });
     } else {
       setResolvedDirectVideoUrl(directCandidate);
@@ -704,7 +709,7 @@ export default function MediaFileViewerModal({
             <div className="w-full max-w-3xl bg-slate-950 rounded-3xl overflow-hidden shadow-2xl border border-slate-800 flex flex-col">
               {/* VIDEO SCREEN VIEWPORT */}
               <div className="relative aspect-video bg-black flex items-center justify-center overflow-hidden">
-                {embedInfo && embedInfo.type === "youtube" ? (
+                {embedInfo && embedInfo.type === "youtube" && embedInfo.embedUrl ? (
                   isIframeVideoMounted ? (
                     <iframe
                       ref={iframeRef}
@@ -738,7 +743,7 @@ export default function MediaFileViewerModal({
                       </button>
                     </div>
                   )
-                ) : (embedInfo && (embedInfo.type === "googledrive" || embedInfo.type === "vimeo")) ? (
+                ) : embedInfo && (embedInfo.type === "googledrive" || embedInfo.type === "vimeo") && embedInfo.embedUrl ? (
                   isIframeVideoMounted ? (
                     <iframe
                       src={embedInfo.embedUrl}
@@ -767,7 +772,7 @@ export default function MediaFileViewerModal({
                       </button>
                     </div>
                   )
-                ) : (
+                ) : activeVideoSrc ? (
                   /* Direct HTML5 Video Player */
                   <div className="w-full h-full relative flex items-center justify-center bg-black">
                     <video
@@ -805,6 +810,15 @@ export default function MediaFileViewerModal({
                         </span>
                       </div>
                     )}
+                  </div>
+                ) : (
+                  <div className="w-full h-full bg-slate-900 flex flex-col items-center justify-center text-white p-6 text-center space-y-2">
+                    <VideoIcon className="w-10 h-10 text-slate-400" />
+                    <p className="text-xs font-semibold text-slate-300">
+                      {isIndexedDbVideoUrl(directCandidate)
+                        ? "Menyiapkan berkas video..."
+                        : "Berkas atau tautan video tidak tersedia."}
+                    </p>
                   </div>
                 )}
               </div>

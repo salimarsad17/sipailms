@@ -2452,7 +2452,7 @@ export default function PerangkatAjarView({
               return (
                 <div className="relative w-full aspect-video flex flex-col items-center justify-center overflow-hidden border-b border-slate-900 bg-black">
                   {/* Mode switcher if embed info is available */}
-                  {embedInfo && (
+                  {embedInfo && embedInfo.embedUrl && (
                     <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 bg-slate-950/90 border border-slate-800/80 p-0.5 rounded-lg flex items-center shadow-2xl">
                       <button
                         onClick={() => setPlayerMode("video")}
@@ -2478,7 +2478,7 @@ export default function PerangkatAjarView({
                   )}
 
                   {/* Render based on Mode */}
-                  {embedInfo && playerMode === "video" ? (
+                  {embedInfo && embedInfo.embedUrl && playerMode === "video" ? (
                     <div className="absolute inset-0 w-full h-full bg-black z-10 flex items-center justify-center">
                       {embedInfo.type === "direct" ? (
                         <video

@@ -400,7 +400,7 @@ export default function PaiVideoPlayer({
         <div className="w-full bg-slate-950 rounded-3xl overflow-hidden shadow-2xl border border-slate-800 flex flex-col">
           {/* VIDEO SCREEN VIEWPORT (16:9) */}
           <div className="relative aspect-video bg-black flex items-center justify-center overflow-hidden">
-            {isIframeEmbed ? (
+            {isIframeEmbed && embedInfo.embedUrl ? (
               <iframe
                 ref={iframeRef}
                 key={`${videoKey}-${iframeRefreshKey}`}

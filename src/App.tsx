@@ -129,15 +129,6 @@ export default function App() {
     }
   });
 
-  const openCbtSmart = () => {
-    try {
-      sessionStorage.setItem("pai_cbt_smart_mode", "true");
-    } catch {
-      // ignore
-    }
-    setIsCbtSmartMode(true);
-  };
-
   const closeCbtSmart = () => {
     try {
       sessionStorage.removeItem("pai_cbt_smart_mode");
@@ -1711,12 +1702,12 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
-      {/* GLOBAL BANNER HEADER & RUNNING TEXT MOTTO */}
-      <div className="sticky top-0 z-30 print:hidden">
-        <header className="bg-white border-b border-slate-200/80 px-3.5 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between shadow-xs relative z-30">
-          <div className="flex items-center gap-2 sm:gap-3.5">
-            {/* Hamburger Menu Toggle on Mobile */}
-            {role !== "GUEST" && (
+      {/* GLOBAL BANNER HEADER & RUNNING TEXT MOTTO (Hanya tampil setelah login) */}
+      {role !== "GUEST" && (
+        <div className="sticky top-0 z-30 print:hidden">
+          <header className="bg-white border-b border-slate-200/80 px-3.5 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between shadow-xs relative z-30">
+            <div className="flex items-center gap-2 sm:gap-3.5">
+              {/* Hamburger Menu Toggle on Mobile */}
               <button
                 type="button"
                 onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
@@ -1725,29 +1716,27 @@ export default function App() {
               >
                 {isMobileMenuOpen ? <X className="w-5 h-5 text-emerald-800" /> : <Menu className="w-5 h-5" />}
               </button>
-            )}
 
-            <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-gradient-to-br from-emerald-800 to-emerald-950 text-amber-400 flex items-center justify-center font-black text-lg sm:text-xl shadow-md shadow-emerald-900/20 border border-emerald-700/40 shrink-0">
-              🕌
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 sm:gap-2">
-                <h1 className="text-sm sm:text-base font-black tracking-tight text-slate-900 leading-none truncate">
-                  PAILMS
-                </h1>
-                <span className="bg-amber-400/90 text-slate-950 font-black text-[8px] sm:text-[9px] px-1 sm:px-1.5 py-0.5 rounded uppercase tracking-wider shrink-0">
-                  V2.6
+              <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-gradient-to-br from-emerald-800 to-emerald-950 text-amber-400 flex items-center justify-center font-black text-lg sm:text-xl shadow-md shadow-emerald-900/20 border border-emerald-700/40 shrink-0">
+                🕌
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 sm:gap-2">
+                  <h1 className="text-sm sm:text-base font-black tracking-tight text-slate-900 leading-none truncate">
+                    PAILMS
+                  </h1>
+                  <span className="bg-amber-400/90 text-slate-950 font-black text-[8px] sm:text-[9px] px-1 sm:px-1.5 py-0.5 rounded uppercase tracking-wider shrink-0">
+                    V2.6
+                  </span>
+                </div>
+                <span className="text-[9px] sm:text-[11px] text-emerald-800 font-extrabold uppercase tracking-wider block mt-0.5 truncate max-w-[140px] xs:max-w-[180px] sm:max-w-none">
+                  {sekolah.namaSekolah || "UPT SMPN 2 REBANG TANGKAS"}
                 </span>
               </div>
-              <span className="text-[9px] sm:text-[11px] text-emerald-800 font-extrabold uppercase tracking-wider block mt-0.5 truncate max-w-[140px] xs:max-w-[180px] sm:max-w-none">
-                {sekolah.namaSekolah || "UPT SMPN 2 REBANG TANGKAS"}
-              </span>
             </div>
-          </div>
 
-          {/* Global Toolbar */}
-          <div className="flex items-center gap-1.5 sm:gap-3">
-            {role !== "GUEST" && (
+            {/* Global Toolbar */}
+            <div className="flex items-center gap-1.5 sm:gap-3">
               <NotificationBell
                 role={role}
                 currentUserId={role === "GURU" ? guruData.nip : (activeSiswaObj?.nisn || "")}
@@ -1779,9 +1768,7 @@ export default function App() {
                   }
                 }}
               />
-            )}
 
-            {role !== "GUEST" && (
               <div className="flex items-center gap-2 bg-emerald-50 pl-2 pr-3 py-1.5 rounded-full text-xs font-bold text-emerald-900 border border-emerald-200 shadow-2xs">
                 {role === "GURU" ? (
                   <GuruPhotoFrame size="sm" name={guruData.nama} showUploadTrigger={false} />
@@ -1802,13 +1789,13 @@ export default function App() {
                   <span className="hidden sm:inline text-[11px] font-bold text-slate-700 hover:text-red-700">Keluar</span>
                 </button>
               </div>
-            )}
-          </div>
-        </header>
+            </div>
+          </header>
 
-        {/* RUNNING TEXT MOTTO: GURU KREATIF SISWA AKTIF */}
-        <RunningTextTicker customText="Guru Kreatif Siswa Aktif" />
-      </div>
+          {/* RUNNING TEXT MOTTO: GURU KREATIF SISWA AKTIF */}
+          <RunningTextTicker customText="Guru Kreatif Siswa Aktif" />
+        </div>
+      )}
 
       {/* MOBILE DRAWER OVERLAY (SLIDE OVER) */}
       {role !== "GUEST" && isMobileMenuOpen && (
@@ -1876,7 +1863,6 @@ export default function App() {
           onLoginSiswa={handleLoginSiswa}
           onRegisterGuru={handleRegisterGuru}
           onRegisterSiswa={handleRegisterSiswa}
-          onOpenCbtSmart={openCbtSmart}
           teachers={guruData}
           students={students}
           classes={classes}

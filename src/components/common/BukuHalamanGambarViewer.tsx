@@ -287,12 +287,14 @@ export default function BukuHalamanGambarViewer({
                 }}
                 className="bg-white p-2 sm:p-4 flex justify-center cursor-zoom-in"
               >
-                <img
-                  src={pg.imageUrl}
-                  alt={`Buku PAI ${kelasLabel} Bab ${babNomor} - Halaman ${pg.halaman}: ${pg.label}`}
-                  loading={idx < 3 ? "eager" : "lazy"}
-                  className="w-full h-auto rounded-lg border border-slate-100 shadow-2xs select-none"
-                />
+                {pg.imageUrl ? (
+                  <img
+                    src={pg.imageUrl}
+                    alt={`Buku PAI ${kelasLabel} Bab ${babNomor} - Halaman ${pg.halaman}: ${pg.label}`}
+                    loading={idx < 3 ? "eager" : "lazy"}
+                    className="w-full h-auto rounded-lg border border-slate-100 shadow-2xs select-none"
+                  />
+                ) : null}
               </div>
             </div>
           ))}
@@ -339,11 +341,13 @@ export default function BukuHalamanGambarViewer({
                     }}
                     className="p-2 sm:p-3 bg-white cursor-zoom-in"
                   >
-                    <img
-                      src={pg.imageUrl}
-                      alt={`Halaman ${pg.halaman} - ${pg.label}`}
-                      className="w-full h-auto rounded-lg border border-slate-100"
-                    />
+                    {pg.imageUrl ? (
+                      <img
+                        src={pg.imageUrl}
+                        alt={`Halaman ${pg.halaman} - ${pg.label}`}
+                        className="w-full h-auto rounded-lg border border-slate-100"
+                      />
+                    ) : null}
                   </div>
                 </div>
               );
@@ -415,11 +419,13 @@ export default function BukuHalamanGambarViewer({
               }}
               className="p-3 sm:p-5 bg-white cursor-zoom-in"
             >
-              <img
-                src={orderedPages[currentIndex].imageUrl}
-                alt={`Halaman ${orderedPages[currentIndex].halaman} - ${orderedPages[currentIndex].label}`}
-                className="w-full h-auto rounded-lg border border-slate-100"
-              />
+              {orderedPages[currentIndex].imageUrl ? (
+                <img
+                  src={orderedPages[currentIndex].imageUrl}
+                  alt={`Halaman ${orderedPages[currentIndex].halaman} - ${orderedPages[currentIndex].label}`}
+                  className="w-full h-auto rounded-lg border border-slate-100"
+                />
+              ) : null}
             </div>
           </div>
 
@@ -527,16 +533,18 @@ export default function BukuHalamanGambarViewer({
             className="flex-1 overflow-auto flex items-start justify-center p-4 sm:p-8 relative"
             onClick={(e) => e.stopPropagation()}
           >
-            <img
-              src={orderedPages[lightboxIndex].imageUrl}
-              alt={`Halaman ${orderedPages[lightboxIndex].halaman} - ${orderedPages[lightboxIndex].label}`}
-              className="rounded-xl shadow-2xl bg-white transition-all duration-150"
-              style={{
-                width: `${Math.round((680 * lightboxZoom) / 100)}px`,
-                maxWidth: "none",
-                height: "auto",
-              }}
-            />
+            {orderedPages[lightboxIndex].imageUrl ? (
+              <img
+                src={orderedPages[lightboxIndex].imageUrl}
+                alt={`Halaman ${orderedPages[lightboxIndex].halaman} - ${orderedPages[lightboxIndex].label}`}
+                className="rounded-xl shadow-2xl bg-white transition-all duration-150"
+                style={{
+                  width: `${Math.round((680 * lightboxZoom) / 100)}px`,
+                  maxWidth: "none",
+                  height: "auto",
+                }}
+              />
+            ) : null}
           </div>
 
           {/* Lightbox Footer Navigation */}
