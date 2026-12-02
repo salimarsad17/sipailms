@@ -5,7 +5,6 @@
 
 import { useState, useMemo } from "react";
 import {
-  FileText,
   MessageSquare,
   Clock,
   CheckCircle,
@@ -52,7 +51,7 @@ export default function BukuNilaiSiswa({
   classes = []
 }: BukuNilaiSiswaProps) {
   // Navigation tabs inside Buku Nilai Siswa
-  const [activeTab, setActiveTab] = useState<"rekap" | "paralel" | "rincian" | "tugas">("rekap");
+  const [activeTab, setActiveTab] = useState<"paralel" | "rincian" | "tugas">("paralel");
   const [selectedSemester, setSelectedSemester] = useState<"1" | "2">("1");
   const [showPrintModal, setShowPrintModal] = useState<boolean>(false);
   const [tanggalCetak, setTanggalCetak] = useState<string>(() => {
@@ -499,18 +498,6 @@ export default function BukuNilaiSiswa({
       {/* NAVIGATION TABS FOR SECTIONS */}
       <div className="bg-white rounded-2xl border border-slate-200 p-2 shadow-sm flex flex-wrap gap-1.5">
         <button
-          onClick={() => setActiveTab("rekap")}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer ${
-            activeTab === "rekap"
-              ? "bg-emerald-800 text-white shadow-sm"
-              : "text-slate-600 hover:bg-slate-100"
-          }`}
-        >
-          <FileText className="w-4 h-4" />
-          <span>Rekap Nilai PAI (Resmi)</span>
-        </button>
-
-        <button
           onClick={() => setActiveTab("paralel")}
           className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer ${
             activeTab === "paralel"
@@ -547,125 +534,7 @@ export default function BukuNilaiSiswa({
         </button>
       </div>
 
-      {/* TAB 1: TABEL REKAP NILAI RESMI SISWA */}
-      {activeTab === "rekap" && (
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-100 pb-3 gap-2">
-            <div>
-              <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
-                <FileText className="w-4 h-4 text-emerald-700" />
-                Rekapitulasi Nilai Siswa: {siswa.nama} ({siswa.kelasId})
-              </h3>
-              <p className="text-xs text-slate-500 font-medium mt-0.5">
-                Format tabel standar administrasi guru PAI. Menampilkan hanya 1 baris nilai resmi atas nama dan rombel kelas Anda.
-              </p>
-            </div>
-            <span className="text-[10px] text-emerald-800 font-bold bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200 self-start sm:self-center font-mono">
-              NISN: {siswa.nisn}
-            </span>
-          </div>
-
-          <div className="overflow-x-auto rounded-xl border border-slate-200">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-slate-100 text-slate-700 font-black border-b border-slate-200 uppercase text-[10px]">
-                  <th className="p-3 text-center w-12">No</th>
-                  <th className="p-3 w-28">NISN</th>
-                  <th className="p-3 min-w-[160px]">Nama Siswa</th>
-                  <th className="p-3 text-center w-16">Kelas</th>
-                  <th className="p-3 text-center bg-blue-50 text-blue-900">Kuis (F)</th>
-                  <th className="p-3 text-center bg-blue-50 text-blue-900">Tugas (F)</th>
-                  <th className="p-3 text-center bg-blue-50 text-blue-900">Diskusi (F)</th>
-                  <th className="p-3 text-center bg-blue-100 text-blue-950 font-black">Rerata Formatif</th>
-                  <th className="p-3 text-center bg-amber-50 text-amber-900">PTS (S)</th>
-                  <th className="p-3 text-center bg-amber-50 text-amber-900">PAS (S)</th>
-                  <th className="p-3 text-center bg-amber-100 text-amber-950 font-black">Rerata Sumatif</th>
-                  <th className="p-3 text-center bg-teal-50 text-teal-900">Juz 'Amma</th>
-                  <th className="p-3 text-center bg-teal-50 text-teal-900">Shalat</th>
-                  <th className="p-3 text-center bg-teal-50 text-teal-900">Wudhu</th>
-                  <th className="p-3 text-center bg-emerald-100 text-emerald-950 font-black">Nilai Akhir (NA)</th>
-                  <th className="p-3 text-center w-16">Predikat</th>
-                  <th className="p-3 text-center w-28">Ketuntasan</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-150 font-bold text-slate-800">
-                <tr className="bg-white hover:bg-slate-50 transition">
-                  <td className="p-3 text-center text-slate-400 font-bold">1</td>
-                  <td className="p-3 font-mono font-bold text-slate-900">{studentRekap.siswaNisn}</td>
-                  <td className="p-3 font-black text-slate-900">{studentRekap.siswaNama}</td>
-                  <td className="p-3 text-center">
-                    <span className="inline-block px-2 py-0.5 rounded text-[11px] font-black bg-emerald-50 text-emerald-800 border border-emerald-200">
-                      {studentRekap.kelasId}
-                    </span>
-                  </td>
-                  <td className="p-3 text-center bg-blue-50/40 text-blue-950 font-mono font-bold">
-                    {studentRekap.formatifKuis}
-                  </td>
-                  <td className="p-3 text-center bg-blue-50/40 text-blue-950 font-mono font-bold">
-                    {studentRekap.formatifTugas}
-                  </td>
-                  <td className="p-3 text-center bg-blue-50/40 text-blue-950 font-mono font-bold">
-                    {studentRekap.formatifDiskusi}
-                  </td>
-                  <td className="p-3 text-center bg-blue-100/60 text-blue-950 font-mono font-black">
-                    {rerataFormatif}
-                  </td>
-                  <td className="p-3 text-center bg-amber-50/40 text-amber-950 font-mono font-bold">
-                    {studentRekap.sumatifPts}
-                  </td>
-                  <td className="p-3 text-center bg-amber-50/40 text-amber-950 font-mono font-bold">
-                    {studentRekap.sumatifPas}
-                  </td>
-                  <td className="p-3 text-center bg-amber-100/60 text-amber-950 font-mono font-black">
-                    {rerataSumatif}
-                  </td>
-                  <td className="p-3 text-center bg-teal-50/40 text-teal-950 font-mono font-bold">
-                    {studentRekap.hafalanJuzAmmaScore}
-                  </td>
-                  <td className="p-3 text-center bg-teal-50/40 text-teal-950 font-mono font-bold">
-                    {studentRekap.praktikSholat}
-                  </td>
-                  <td className="p-3 text-center bg-teal-50/40 text-teal-950 font-mono font-bold">
-                    {studentRekap.praktikWudhu}
-                  </td>
-                  <td className="p-3 text-center bg-emerald-50 text-emerald-950 font-mono font-black text-sm">
-                    {nilaiAkhirRekap}
-                  </td>
-                  <td className="p-3 text-center">
-                    <span
-                      className={`inline-block px-2 py-0.5 rounded font-black text-xs ${finalGradeInfo.colorClass}`}
-                    >
-                      {finalGradeInfo.letter}
-                    </span>
-                  </td>
-                  <td className="p-3 text-center">
-                    <span
-                      className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-black ${
-                        nilaiAkhirRekap >= 75
-                          ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
-                          : "bg-rose-50 text-rose-800 border border-rose-200"
-                      }`}
-                    >
-                      {nilaiAkhirRekap >= 75 ? "✓ TUNTAS" : "✗ REMEDIAL"}
-                    </span>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between text-[11px] text-slate-600 gap-2">
-            <div>
-              <strong>Formula Penilaian:</strong> Nilai Akhir = (Formatif × 35%) + (Sumatif × 40%) + (Praktik Karakter × 25%).
-            </div>
-            <div className="font-semibold text-slate-500">
-              Standar KKM Sekolah: <strong>75 (Tujuh Puluh Lima)</strong>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 2: BUKU NILAI SEMESTER PARALEL (10 UH & 5 TUGAS) */}
+      {/* TAB 1: BUKU NILAI SEMESTER PARALEL (10 UH & 5 TUGAS) */}
       {activeTab === "paralel" && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-100 pb-3 gap-3">
