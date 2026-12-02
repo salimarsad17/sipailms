@@ -68,6 +68,7 @@ import {
   extractVideoDuration,
   isIndexedDbVideoUrl
 } from "../../services/videoBlobStorage";
+import PaiSmartGameGeneratorGuru from "../pai-game/PaiSmartGameGeneratorGuru";
 
 interface MediaAjarViewProps {
   guruNama?: string;
@@ -1849,43 +1850,43 @@ export default function MediaAjarView({
           </div>
         </div>
 
-        {/* Card 2: Game Edukasi (Vibrant Green) */}
+        {/* Card 2: PAI SMART GAME GENERATOR */}
         <div
           onClick={() => setActiveCategory("game")}
           className={`p-5 rounded-3xl border transition-all duration-200 cursor-pointer flex flex-col justify-between group relative overflow-hidden ${
             activeCategory === "game"
-              ? "bg-emerald-50/90 border-emerald-400 shadow-md ring-2 ring-emerald-400/50"
-              : "bg-white border-emerald-200/80 hover:border-emerald-400 hover:shadow-md"
+              ? "bg-sky-50/90 border-[#0284C7] shadow-md ring-2 ring-[#0284C7]/40"
+              : "bg-white border-sky-200/80 hover:border-[#0284C7] hover:shadow-md"
           }`}
         >
           <div className="space-y-3">
             <div className="flex items-center justify-between">
-              <div className="w-11 h-11 rounded-2xl bg-emerald-500 text-white flex items-center justify-center shadow-md shadow-emerald-500/25 group-hover:scale-105 transition transform">
+              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#0B1B3B] to-[#0284C7] text-amber-300 flex items-center justify-center shadow-md shadow-sky-900/20 group-hover:scale-105 transition transform">
                 <Gamepad2 className="w-6 h-6 stroke-[2.5]" />
               </div>
-              <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-md">
-                Interaktif
+              <span className="text-[10px] font-black uppercase tracking-wider text-amber-900 bg-amber-100 px-2 py-0.5 rounded-md">
+                6 Game AI
               </span>
             </div>
 
             <div>
-              <h3 className="text-base font-black text-slate-900 group-hover:text-emerald-700 transition">
-                GAME EDUKASI
+              <h3 className="text-base font-black text-[#0B1B3B] group-hover:text-[#0284C7] transition">
+                PAI SMART GAME GENERATOR
               </h3>
               <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                Kuis Seru, Trivia Islami, dan Gamifikasi belajar PAI dengan skor otomatis dan timer interaktif.
+                Buat 6 game PAI otomatis dengan Gemini AI: Quiz Challenge, TTS, Memory Card, Drag & Drop, Islamic Adventure, dan Wheel of Islam.
               </p>
             </div>
 
-            <div className="pt-1 flex flex-wrap gap-1 text-[9px] font-bold text-emerald-800">
-              <span className="bg-emerald-100/70 px-2 py-0.5 rounded">⭐ Kuis Seru!</span>
-              <span className="bg-emerald-100/70 px-2 py-0.5 rounded">🎮 {filteredQuizzes.length} Soal</span>
+            <div className="pt-1 flex flex-wrap gap-1 text-[9px] font-bold text-[#0F2752]">
+              <span className="bg-sky-100/80 px-2 py-0.5 rounded">AI Gemini Generator</span>
+              <span className="bg-amber-100/80 px-2 py-0.5 rounded text-amber-900">6 Mode Interaktif</span>
             </div>
           </div>
 
-          <div className="pt-4 border-t border-emerald-100 mt-4 flex items-center justify-between">
-            <span className="text-xs font-bold text-emerald-800">Mainkan Game</span>
-            <div className="w-7 h-7 rounded-full bg-emerald-100 group-hover:bg-emerald-600 group-hover:text-white text-emerald-700 flex items-center justify-center transition">
+          <div className="pt-4 border-t border-sky-100 mt-4 flex items-center justify-between">
+            <span className="text-xs font-bold text-[#0B1B3B]">Buka Game Generator</span>
+            <div className="w-7 h-7 rounded-full bg-sky-100 group-hover:bg-[#0B1B3B] group-hover:text-amber-300 text-[#0B1B3B] flex items-center justify-center transition">
               <ArrowRight className="w-3.5 h-3.5" />
             </div>
           </div>
@@ -2139,212 +2140,14 @@ export default function MediaAjarView({
       )}
 
       {/* ========================================================= */}
-      {/* SECTION 2: GAME EDUKASI (KUIS SERU & GAMIFIKASI INTERAKTIF)*/}
+      {/* SECTION 2: PAI SMART GAME GENERATOR (6 GAME AI)           */}
       {/* ========================================================= */}
       {(activeCategory === "game" || activeCategory === "overview") && (
-        <div className="p-6 rounded-3xl bg-white border border-slate-200/90 shadow-sm space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-emerald-500 text-white flex items-center justify-center shadow-sm">
-                <Gamepad2 className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-lg font-black text-slate-900">
-                  Game Edukasi PAI Interaktif (Kuis Seru & Gamifikasi)
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Bermain sambil belajar dengan skor otomatis, pembahasan dalil, dan level tantangan.
-                </p>
-              </div>
-            </div>
-
-            {/* Game Action Controls: Share, Tambah Soal & Edit */}
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleOpenShareGame}
-                className="px-3.5 py-1.5 bg-gradient-to-r from-[#46178f] to-indigo-700 hover:from-[#381273] hover:to-indigo-600 text-white font-black text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer shadow-xs"
-              >
-                <Share2 className="w-3.5 h-3.5 text-amber-300" />
-                <span>Share Game ke Dashboard Siswa</span>
-              </button>
-
-              <button
-                onClick={() => handleOpenUploadModal("game")}
-                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer shadow-xs"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Tambah Soal Kuis</span>
-              </button>
-
-              <div className="flex items-center gap-1 p-1 rounded-2xl bg-emerald-50 border border-emerald-200">
-                <button
-                  onClick={() => setActiveGameType("kuis")}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-                    activeGameType === "kuis"
-                      ? "bg-emerald-600 text-white shadow-xs font-black"
-                      : "text-emerald-900 hover:bg-emerald-100"
-                  }`}
-                >
-                  🎮 Kuis Pintar ({filteredQuizzes.length})
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Quiz Game Arena */}
-          <div className="max-w-2xl mx-auto p-6 rounded-3xl bg-gradient-to-br from-emerald-900 to-teal-950 text-white shadow-xl border border-emerald-400/30 space-y-5">
-            {!quizFinished && filteredQuizzes.length > 0 ? (
-              <>
-                {/* Game Top Bar: Question Index & Live Score */}
-                <div className="flex items-center justify-between text-xs pb-3 border-b border-emerald-800">
-                  <div className="flex items-center gap-2">
-                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-700/80 text-amber-300 font-black">
-                      Soal {currentQuizIdx + 1} dari {filteredQuizzes.length}
-                    </span>
-                    <span className="text-emerald-200">
-                      Kelas {filteredQuizzes[currentQuizIdx]?.kelas || "7"} • {filteredQuizzes[currentQuizIdx]?.materi}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-3">
-                    <div className="flex items-center gap-1 font-black text-amber-300">
-                      <Trophy className="w-4 h-4 text-amber-400" />
-                      <span>Skor: {quizScore}</span>
-                    </div>
-
-                    {/* Edit & Delete Current Question */}
-                    {filteredQuizzes[currentQuizIdx] && (
-                      <div className="flex items-center gap-1 pl-2 border-l border-emerald-800">
-                        <button
-                          onClick={() => handleEditQuiz(filteredQuizzes[currentQuizIdx])}
-                          className="p-1 rounded text-emerald-300 hover:text-white hover:bg-white/10"
-                          title="Edit Soal Ini"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          onClick={() => handleDeleteQuiz(filteredQuizzes[currentQuizIdx].id)}
-                          className="p-1 rounded text-rose-300 hover:text-white hover:bg-rose-500/40"
-                          title="Hapus Soal Ini"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Question Text */}
-                <div className="py-2">
-                  <h4 className="text-base sm:text-lg font-black leading-snug text-white">
-                    {filteredQuizzes[currentQuizIdx]?.pertanyaan}
-                  </h4>
-                </div>
-
-                {/* Multiple Choice Options */}
-                <div className="space-y-2.5">
-                  {filteredQuizzes[currentQuizIdx]?.pilihan.map((pil, idx) => {
-                    const isSelected = selectedAnswer === idx;
-                    const isCorrect = idx === filteredQuizzes[currentQuizIdx]?.kunci;
-                    let btnStyle = "bg-white/10 hover:bg-white/20 text-white border-white/15";
-
-                    if (selectedAnswer !== null) {
-                      if (isCorrect) {
-                        btnStyle = "bg-emerald-500 text-slate-950 border-emerald-300 font-black";
-                      } else if (isSelected) {
-                        btnStyle = "bg-rose-500 text-white border-rose-400 font-black";
-                      }
-                    }
-
-                    return (
-                      <button
-                        key={idx}
-                        onClick={() => handleSelectAnswer(idx)}
-                        disabled={selectedAnswer !== null}
-                        className={`w-full p-3.5 rounded-2xl border text-xs sm:text-sm text-left transition flex items-center justify-between cursor-pointer ${btnStyle}`}
-                      >
-                        <div className="flex items-center gap-3">
-                          <span className="w-6 h-6 rounded-lg bg-black/20 flex items-center justify-center font-black text-xs">
-                            {String.fromCharCode(65 + idx)}
-                          </span>
-                          <span>{pil}</span>
-                        </div>
-                        {selectedAnswer !== null && isCorrect && (
-                          <Check className="w-4 h-4 text-slate-950 stroke-[3]" />
-                        )}
-                        {selectedAnswer !== null && isSelected && !isCorrect && (
-                          <X className="w-4 h-4 text-white stroke-[3]" />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Explanation Box */}
-                {showExplanation && (
-                  <div className="p-3.5 rounded-2xl bg-black/30 border border-emerald-500/40 text-xs space-y-1 animate-fadeIn">
-                    <strong className="text-amber-300 block font-bold">💡 Pembahasan:</strong>
-                    <p className="text-emerald-100 leading-relaxed">
-                      {filteredQuizzes[currentQuizIdx]?.pembahasan}
-                    </p>
-                  </div>
-                )}
-
-                {/* Next Button */}
-                {selectedAnswer !== null && (
-                  <div className="pt-2 flex justify-end">
-                    <button
-                      onClick={handleNextQuiz}
-                      className="px-5 py-2.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer shadow-md"
-                    >
-                      <span>{currentQuizIdx + 1 < filteredQuizzes.length ? "Lanjut Soal Berikutnya" : "Lihat Hasil Akhir"}</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                  </div>
-                )}
-              </>
-            ) : filteredQuizzes.length === 0 ? (
-              <div className="text-center py-8 space-y-3">
-                <p className="text-sm text-emerald-200">Belum ada soal kuis untuk kelas ini.</p>
-                <button
-                  onClick={() => handleOpenUploadModal("game")}
-                  className="px-4 py-2 bg-emerald-500 text-slate-950 font-bold text-xs rounded-xl"
-                >
-                  + Tambah Soal Pertama
-                </button>
-              </div>
-            ) : (
-              /* Quiz Result Summary Card */
-              <div className="text-center py-8 space-y-4">
-                <div className="w-16 h-16 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center mx-auto shadow-lg">
-                  <Trophy className="w-8 h-8" />
-                </div>
-                <div className="space-y-1">
-                  <h4 className="text-xl font-black text-white">Alhamdulillah! Kuis Selesai</h4>
-                  <p className="text-xs text-emerald-200">
-                    Selamat, Anda telah menyelesaikan tantangan game edukasi PAI SMP.
-                  </p>
-                </div>
-
-                <div className="p-4 rounded-2xl bg-white/10 border border-white/20 inline-block px-8">
-                  <span className="text-xs font-bold text-amber-300 block uppercase">Total Nilai Capaian</span>
-                  <span className="text-3xl font-black text-white">{quizScore} / 100</span>
-                </div>
-
-                <div>
-                  <button
-                    onClick={handleRestartQuiz}
-                    className="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs rounded-xl inline-flex items-center gap-1.5 transition cursor-pointer shadow-md"
-                  >
-                    <RotateCcw className="w-4 h-4" />
-                    <span>Main Ulang Kuis</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
+        <PaiSmartGameGeneratorGuru
+          guruNama={guruNama}
+          namaSekolah={namaSekolah}
+          classes={classes}
+        />
       )}
 
 

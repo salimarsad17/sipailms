@@ -47,6 +47,8 @@ export interface SharedMediaAjarItem {
   attemptsLimit?: string;
   videoData?: SharedMediaVideoData;
   soalList?: SharedMediaSoalItem[];
+  paiGameId?: string;
+  paiGameModes?: string[];
 }
 
 export interface SharedMediaSubmission {

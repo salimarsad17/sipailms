@@ -4,6 +4,7 @@ import fs from "fs";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
+import { createPaiGameRouter } from "./server/paiGameRoutes";
 
 dotenv.config();
 
@@ -1379,6 +1380,17 @@ app.put("/api/google/sheets/:id/values", async (req, res) => {
   } catch (err: any) {
     return res.status(500).json({ error: { message: err?.message || "Gagal memperbarui nilai spreadsheet." } });
   }
+});
+
+// PAI Smart Game Generator API Routes
+app.use("/api/pai-game", createPaiGameRouter());
+
+// Never fall through /api/* to SPA index.html
+app.use("/api/*", (req, res) => {
+  return res.status(404).json({
+    success: false,
+    error: `Endpoint API tidak ditemukan: ${req.originalUrl}`
+  });
 });
 
 // Vite middleware setup

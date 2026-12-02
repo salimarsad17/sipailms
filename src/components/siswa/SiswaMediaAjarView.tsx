@@ -27,6 +27,8 @@ import {
   SHARED_MEDIA_UPDATED_EVENT
 } from "../../services/sharedMediaAjarStorage";
 import SharedMediaPlayerModal from "./SharedMediaPlayerModal";
+import PaiSmartGameSiswaPortal from "../pai-game/PaiSmartGameSiswaPortal";
+import { PaiGameScoreRecord } from "../../types/paiGame";
 
 interface SiswaMediaAjarViewProps {
   siswa: Siswa;
@@ -50,6 +52,7 @@ export default function SiswaMediaAjarView({
   const [searchQuery, setSearchQuery] = useState("");
   const [activeMediaToPlay, setActiveMediaToPlay] = useState<SharedMediaAjarItem | null>(null);
   const [isPlayerOpen, setIsPlayerOpen] = useState(false);
+  const [autoLaunchPaiGameId, setAutoLaunchPaiGameId] = useState<string | null>(null);
 
   const refreshData = () => {
     setSharedMediaList(SharedMediaAjarStorage.getItemsForStudent(siswa.kelasId));
@@ -131,8 +134,43 @@ export default function SiswaMediaAjarView({
   }, [sharedMediaList, selectedCategory, statusFilter, searchQuery, submissionMap]);
 
   const handleOpenPlayer = (media: SharedMediaAjarItem) => {
+    if (media.paiGameId) {
+      setSelectedCategory("game");
+      setAutoLaunchPaiGameId(media.paiGameId);
+      return;
+    }
     setActiveMediaToPlay(media);
     setIsPlayerOpen(true);
+  };
+
+  const handlePaiGameScoreSaved = (score: PaiGameScoreRecord) => {
+    const linkedShared = sharedMediaList.find((m) => m.paiGameId === score.gameId);
+    if (linkedShared) {
+      SharedMediaAjarStorage.upsertSubmission({
+        id: `sms-pg-${linkedShared.id}-${siswa.nisn}`,
+        sharedMediaId: linkedShared.id,
+        siswaNisn: siswa.nisn,
+        siswaNama: siswa.nama,
+        kelasId: siswa.kelasId,
+        type: "game",
+        scorePG: score.finalScore,
+        correctCount: score.correctCount,
+        totalPG: score.totalQuestions,
+        submittedAt: score.submittedAt.replace("T", " ").substring(0, 16),
+        status: "Selesai"
+      });
+      refreshData();
+    }
+
+    if (onUpdateRekapNilai && rekapNilai.length > 0) {
+      const studentRekap = rekapNilai.find((r) => r.siswaNisn === siswa.nisn);
+      if (studentRekap) {
+        onUpdateRekapNilai({
+          ...studentRekap,
+          formatifKuis: Math.round((studentRekap.formatifKuis + score.finalScore) / 2)
+        });
+      }
+    }
   };
 
   return (
@@ -217,7 +255,7 @@ export default function SiswaMediaAjarView({
               }`}
             >
               <Gamepad2 className="w-3.5 h-3.5" />
-              <span>Game Edukasi ({stats.gameCount})</span>
+              <span>PAI Smart Game</span>
             </button>
             <button
               type="button"
@@ -286,8 +324,18 @@ export default function SiswaMediaAjarView({
         </div>
       </div>
 
+      {/* PAI SMART GAME GENERATOR PORTAL (When Game Edukasi tab selected) */}
+      {selectedCategory === "game" && (
+        <PaiSmartGameSiswaPortal
+          siswa={siswa}
+          autoLaunchGameId={autoLaunchPaiGameId}
+          onAutoLaunchHandled={() => setAutoLaunchPaiGameId(null)}
+          onScoreSaved={(score) => handlePaiGameScoreSaved(score)}
+        />
+      )}
+
       {/* Media Ajar Cards Grid */}
-      {filteredList.length === 0 ? (
+      {selectedCategory !== "game" && (filteredList.length === 0 ? (
         <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center space-y-2.5">
           <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
             <BookOpen className="w-6 h-6" />
@@ -381,6 +429,8 @@ export default function SiswaMediaAjarView({
                   <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 tabular-nums">
                     {media.type === "video" ? (
                       <span>Durasi {media.videoData?.durasi || "08:00"}</span>
+                    ) : media.paiGameId ? (
+                      <span>{media.paiGameModes?.length || 6} Mode Game Interaktif AI</span>
                     ) : (
                       <>
                         {pgCount > 0 && <span>{pgCount} Pilihan Ganda</span>}
@@ -439,7 +489,7 @@ export default function SiswaMediaAjarView({
                       : media.type === "video"
                       ? "bg-sky-700 hover:bg-sky-600 text-white"
                       : media.type === "game"
-                      ? "bg-emerald-700 hover:bg-emerald-600 text-white"
+                      ? "bg-[#0B1B3B] hover:bg-[#0284C7] text-white"
                       : "bg-[#46178f] hover:bg-[#381273] text-white"
                   }`}
                 >
@@ -450,9 +500,13 @@ export default function SiswaMediaAjarView({
                         ? "Tonton Ulang & Edit Catatan"
                         : media.type === "lms"
                         ? "Lihat Hasil / Kerjakan Ulang CBT"
+                        : media.paiGameId
+                        ? "Mainkan Ulang PAI Smart Game"
                         : "Lihat Hasil / Kerjakan Ulang"
                       : media.type === "video"
                       ? "Putar Video & Kirim Catatan"
+                      : media.paiGameId
+                      ? "Mainkan PAI Smart Game"
                       : media.type === "game"
                       ? "Mainkan Game Kuis"
                       : "Kerjakan Ujian CBT"}
@@ -463,7 +517,7 @@ export default function SiswaMediaAjarView({
             );
           })}
         </div>
-      )}
+      ))}
 
       {/* Interactive Player Modal */}
       <SharedMediaPlayerModal
