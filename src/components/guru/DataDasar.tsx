@@ -56,6 +56,7 @@ interface DataDasarProps {
   onUpdateClasses?: (updatedClasses: Kelas[]) => void;
   students: Siswa[];
   onUpdateStudents?: (updatedStudents: Siswa[]) => void;
+  onEditStudent?: (oldNisn: string, updatedStudent: Siswa) => void;
   onAddStudent: (newStudent: Siswa) => void;
   onBulkAddStudents?: (newStudentsList: Siswa[]) => void;
   onToggleStudentStatus: (nisn: string) => void;
@@ -74,6 +75,7 @@ export default function DataDasar({
   onUpdateClasses,
   students,
   onUpdateStudents,
+  onEditStudent,
   onAddStudent,
   onBulkAddStudents,
   onToggleStudentStatus,
@@ -321,6 +323,8 @@ export default function DataDasar({
   });
 
   const [editingSiswa, setEditingSiswa] = useState<Siswa | null>(null);
+  const [editingOriginalNisn, setEditingOriginalNisn] = useState<string>("");
+  const [editSiswaError, setEditSiswaError] = useState<string | null>(null);
   const [isEditSiswaModalOpen, setIsEditSiswaModalOpen] = useState(false);
 
   // Modal Reset Password Siswa (Khusus Akun Guru)
@@ -371,37 +375,62 @@ export default function DataDasar({
   };
 
   const handleOpenEditSiswa = (siswa: Siswa) => {
+    setEditingOriginalNisn((siswa.nisn || "").trim());
     setEditingSiswa({ ...siswa });
+    setEditSiswaError(null);
     setIsEditSiswaModalOpen(true);
   };
 
   const handleSaveEditSiswa = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingSiswa || !editingSiswa.nisn.trim() || !editingSiswa.nama.trim()) {
-      alert("Harap lengkapi NISN dan Nama siswa!");
-      return;
-    }
+    if (!editingSiswa) return;
 
-    const cleanNisn = editingSiswa.nisn.replace(/[^0-9]/g, "");
+    const cleanNisn = editingSiswa.nisn.replace(/[^0-9]/g, "").trim();
+    const cleanNama = editingSiswa.nama.trim();
+
     if (!cleanNisn) {
-      alert("NISN hanya boleh berisi angka!");
+      setEditSiswaError("NISN wajib diisi dan hanya boleh berisi angka.");
+      return;
+    }
+    if (!cleanNama) {
+      setEditSiswaError("Nama lengkap siswa wajib diisi.");
       return;
     }
 
-    const cleanedStudent = { ...editingSiswa, nisn: cleanNisn };
-
-    const updatedStudents = students.map((s) =>
-      (s.nisn === editingSiswa.nisn || s.nisn === cleanNisn) ? cleanedStudent : s
-    );
-
-    if (onUpdateStudents) {
-      onUpdateStudents(updatedStudents);
+    const originalNisn = (editingOriginalNisn || editingSiswa.nisn || "").trim();
+    const isDuplicate =
+      cleanNisn !== originalNisn &&
+      students.some((s) => (s.nisn || "").trim() === cleanNisn);
+    if (isDuplicate) {
+      setEditSiswaError(`NISN "${cleanNisn}" sudah terdaftar pada siswa lain.`);
+      return;
     }
-    DataService.saveSiswa(updatedStudents);
 
+    const cleanedStudent: Siswa = {
+      ...editingSiswa,
+      nisn: cleanNisn,
+      nama: cleanNama,
+      agama: editingSiswa.agama.trim() || "Islam",
+      kontakOrangTua: (editingSiswa.kontakOrangTua || "").trim()
+    };
+
+    if (onEditStudent) {
+      onEditStudent(originalNisn, cleanedStudent);
+    } else {
+      const updatedStudents = students.map((s) =>
+        (s.nisn || "").trim() === originalNisn ? cleanedStudent : s
+      );
+      if (onUpdateStudents) {
+        onUpdateStudents(updatedStudents);
+      }
+      DataService.saveSiswa(updatedStudents);
+    }
+
+    setEditSiswaError(null);
     setIsEditSiswaModalOpen(false);
     setEditingSiswa(null);
-    showToast(`Data siswa "${editingSiswa.nama}" (NISN: ${cleanNisn}) berhasil diperbarui!`);
+    setEditingOriginalNisn("");
+    showToast(`Data siswa "${cleanedStudent.nama}" (NISN: ${cleanNisn}) berhasil diperbarui!`);
   };
 
   const handleDeleteSiswa = (siswa: Siswa) => {
@@ -1593,14 +1622,14 @@ export default function DataDasar({
 
             <div className="flex flex-wrap items-center gap-2">
               {/* Search input */}
-              <div className="relative">
+              <div className="relative w-full sm:w-48">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   placeholder="Cari nama / NISN..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-9 pr-4 py-1.5 rounded-lg border border-slate-200 text-xs focus:ring-1 focus:ring-emerald-500/30 focus:border-emerald-600 focus:outline-none w-44"
+                  className="pl-9 pr-4 py-1.5 rounded-lg border border-slate-200 text-xs focus:ring-1 focus:ring-emerald-500/30 focus:border-emerald-600 focus:outline-none w-full"
                 />
               </div>
 
@@ -1847,8 +1876,81 @@ export default function DataDasar({
             </div>
           )}
 
-          {/* Student Table */}
-          <div className="overflow-x-auto rounded-xl border border-slate-100">
+          {/* Mobile Responsive Student Cards */}
+          <div className="md:hidden space-y-2.5">
+            {filteredStudents.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-400 font-medium bg-slate-50 rounded-xl border border-slate-100">
+                Tidak menemukan siswa dengan filter ini.
+              </div>
+            ) : (
+              filteredStudents.map((s, idx) => (
+                <div
+                  key={`${s.nisn}-${idx}`}
+                  className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] font-bold text-slate-400">#{idx + 1}</span>
+                        <h5 className="text-sm font-bold text-slate-900 truncate">{s.nama}</h5>
+                      </div>
+                      <p className="text-xs font-mono font-bold text-emerald-800 mt-0.5">
+                        NISN: {s.nisn}
+                      </p>
+                    </div>
+                    <span className="px-2 py-0.5 bg-white border border-slate-200 text-slate-700 rounded text-[11px] font-bold shrink-0">
+                      {s.kelasId}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                    <span>{s.gender}</span>
+                    <span>•</span>
+                    <span>{s.agama}</span>
+                    <span>•</span>
+                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      s.statusKeaktifan === "Aktif" ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-600"
+                    }`}>
+                      {s.statusKeaktifan}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1 border-t border-slate-200/70">
+                    <button
+                      onClick={() => handleOpenEditSiswa(s)}
+                      className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-[11px] rounded-lg border border-amber-200 transition flex items-center justify-center gap-1"
+                    >
+                      <Edit className="w-3.5 h-3.5" />
+                      <span>Edit / NISN</span>
+                    </button>
+                    <button
+                      onClick={() => handleOpenResetPass(s)}
+                      className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-[11px] rounded-lg border border-emerald-200 transition flex items-center justify-center gap-1"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 text-amber-600" />
+                      <span>Sandi</span>
+                    </button>
+                    <button
+                      onClick={() => onToggleStudentStatus(s.nisn)}
+                      className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 font-bold text-[11px] rounded-lg border border-slate-200 transition text-center"
+                    >
+                      {s.statusKeaktifan === "Aktif" ? "Nonaktifkan" : "Aktifkan"}
+                    </button>
+                    <button
+                      onClick={() => handleDeleteSiswa(s)}
+                      className="px-2.5 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 font-bold text-[11px] rounded-lg border border-red-200 transition flex items-center justify-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Hapus</span>
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Desktop Student Table */}
+          <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-100">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 text-slate-400 font-bold uppercase tracking-wider border-b border-slate-100">
@@ -1904,7 +2006,7 @@ export default function DataDasar({
                           <button
                             onClick={() => handleOpenEditSiswa(s)}
                             className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-700 font-bold text-[11px] rounded-lg border border-amber-200 transition flex items-center gap-1"
-                            title="Edit Data Siswa"
+                            title="Edit Data & NISN Siswa"
                             id={`btn-edit-siswa-${s.nisn}`}
                           >
                             <Edit className="w-3.5 h-3.5" />
@@ -2434,28 +2536,42 @@ export default function DataDasar({
 
       {/* MODAL EDIT DATA SISWA */}
       {isEditSiswaModalOpen && editingSiswa && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-slate-200 my-8 animate-fadeIn">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 shadow-2xl border border-slate-200 my-4 animate-fadeIn">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center font-bold">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center font-bold shrink-0">
                   <User className="w-5 h-5" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h3 className="text-sm font-bold text-slate-900">Ubah / Edit Data Siswa</h3>
-                  <p className="text-[11px] text-slate-500 font-mono">NISN: {editingSiswa.nisn}</p>
+                  <p className="text-[11px] text-slate-500 font-mono truncate">
+                    {editingOriginalNisn && editingSiswa.nisn !== editingOriginalNisn
+                      ? `NISN: ${editingOriginalNisn} → ${editingSiswa.nisn || "-"}`
+                      : `NISN: ${editingOriginalNisn || editingSiswa.nisn}`}
+                  </p>
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => {
                   setIsEditSiswaModalOpen(false);
                   setEditingSiswa(null);
+                  setEditingOriginalNisn("");
+                  setEditSiswaError(null);
                 }}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {editSiswaError && (
+              <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{editSiswaError}</span>
+              </div>
+            )}
 
             <form onSubmit={handleSaveEditSiswa} className="space-y-3.5 text-xs">
               <div>
@@ -2468,9 +2584,16 @@ export default function DataDasar({
                   pattern="[0-9]*"
                   required
                   value={editingSiswa.nisn}
-                  onChange={(e) => setEditingSiswa({ ...editingSiswa, nisn: e.target.value.replace(/[^0-9]/g, "") })}
+                  onChange={(e) => {
+                    setEditSiswaError(null);
+                    setEditingSiswa({ ...editingSiswa, nisn: e.target.value.replace(/[^0-9]/g, "") });
+                  }}
+                  placeholder="Masukkan NISN angka"
                   className="w-full p-2.5 rounded-xl border border-slate-200 font-mono text-slate-900 font-bold bg-slate-50 focus:bg-white focus:outline-none focus:border-amber-500"
                 />
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Perubahan NISN otomatis menyinkronkan akun login, nilai, absensi, dan catatan siswa.
+                </p>
               </div>
 
               <div>
@@ -2481,12 +2604,15 @@ export default function DataDasar({
                   type="text"
                   required
                   value={editingSiswa.nama}
-                  onChange={(e) => setEditingSiswa({ ...editingSiswa, nama: e.target.value })}
+                  onChange={(e) => {
+                    setEditSiswaError(null);
+                    setEditingSiswa({ ...editingSiswa, nama: e.target.value });
+                  }}
                   className="w-full p-2.5 rounded-xl border border-slate-200 text-slate-900 font-bold focus:outline-none focus:border-amber-500"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">
                     Kelas
@@ -2519,7 +2645,7 @@ export default function DataDasar({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">
                     Agama
@@ -2561,20 +2687,22 @@ export default function DataDasar({
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => {
                     setIsEditSiswaModalOpen(false);
                     setEditingSiswa(null);
+                    setEditingOriginalNisn("");
+                    setEditSiswaError(null);
                   }}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-bold hover:bg-slate-50"
+                  className="w-full sm:w-auto px-4 py-2.5 sm:py-2 rounded-xl border border-slate-200 text-slate-600 font-bold hover:bg-slate-50"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold shadow-md flex items-center gap-1.5"
+                  className="w-full sm:w-auto px-5 py-2.5 sm:py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold shadow-md flex items-center justify-center gap-1.5"
                   id="btn-save-edit-siswa"
                 >
                   <Save className="w-4 h-4" />

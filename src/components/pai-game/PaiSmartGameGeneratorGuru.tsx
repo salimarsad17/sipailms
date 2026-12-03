@@ -59,6 +59,7 @@ import { supabase } from "../../lib/supabase";
 import { PAI_GAME_ASSETS, getPaiGameCardImage } from "./paiGameAssets";
 import PaiGameArena from "./PaiGameArena";
 import { safeFetchJson } from "../../utils/safeFetchJson";
+import { PaiGameOfflineStore, generateOfflinePaiGame } from "../../services/paiGameOfflineStore";
 
 interface PaiSmartGameGeneratorGuruProps {
   guruNama: string;
@@ -162,6 +163,15 @@ export default function PaiSmartGameGeneratorGuru({
   const fetchLibraryAndResults = async () => {
     setLoadingData(true);
     try {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        const offlineGames = PaiGameOfflineStore.getGames("guru");
+        const offlineResults = PaiGameOfflineStore.getResults();
+        setGames(offlineGames);
+        setScores(offlineResults.scores);
+        setLeaderboard(offlineResults.leaderboard);
+        return;
+      }
+
       const [gamesRes, resultsRes] = await Promise.all([
         safeFetchJson<{ success: boolean; games: PaiGameRecord[] }>("/api/pai-game/games?role=guru"),
         safeFetchJson<{ success: boolean; scores: PaiGameScoreRecord[]; leaderboard: LeaderboardRow[] }>(
@@ -169,14 +179,23 @@ export default function PaiSmartGameGeneratorGuru({
         )
       ]);
       if (gamesRes.data?.success && Array.isArray(gamesRes.data.games)) {
-        setGames(gamesRes.data.games);
+        PaiGameOfflineStore.syncGamesFromServer(gamesRes.data.games);
+        setGames(PaiGameOfflineStore.getGames("guru"));
       }
       if (resultsRes.data?.success) {
-        setScores(Array.isArray(resultsRes.data.scores) ? resultsRes.data.scores : []);
-        setLeaderboard(Array.isArray(resultsRes.data.leaderboard) ? resultsRes.data.leaderboard : []);
+        const srvScores = Array.isArray(resultsRes.data.scores) ? resultsRes.data.scores : [];
+        PaiGameOfflineStore.syncScoresFromServer(srvScores);
+        const merged = PaiGameOfflineStore.getResults();
+        setScores(merged.scores);
+        setLeaderboard(merged.leaderboard);
       }
     } catch (err) {
-      console.error("Failed loading PAI Game Generator data:", err);
+      console.warn("Using offline PAI Game store:", err);
+      const offlineGames = PaiGameOfflineStore.getGames("guru");
+      const offlineResults = PaiGameOfflineStore.getResults();
+      setGames(offlineGames);
+      setScores(offlineResults.scores);
+      setLeaderboard(offlineResults.leaderboard);
     } finally {
       setLoadingData(false);
     }
@@ -184,11 +203,18 @@ export default function PaiSmartGameGeneratorGuru({
 
   useEffect(() => {
     fetchLibraryAndResults();
-    supabase.auth.getUser().then(({ data }) => {
-      if (data?.user?.email) {
-        setSbUserEmail(data.user.email);
-      }
-    }).catch(() => {});
+    const handleOnline = () => {
+      fetchLibraryAndResults();
+    };
+    window.addEventListener("online", handleOnline);
+    if (typeof navigator === "undefined" || navigator.onLine !== false) {
+      supabase.auth.getUser().then(({ data }) => {
+        if (data?.user?.email) {
+          setSbUserEmail(data.user.email);
+        }
+      }).catch(() => {});
+    }
+    return () => window.removeEventListener("online", handleOnline);
   }, []);
 
   const handleGenerateAI = async (e?: React.FormEvent) => {
@@ -200,7 +226,16 @@ export default function PaiSmartGameGeneratorGuru({
 
     setIsGenerating(true);
     setGenerateError(null);
+    const guruIdentifier = guruNama.toLowerCase().replace(/[^a-z0-9]/g, "-");
+
     try {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        const offlineGame = generateOfflinePaiGame(form, guruNama, guruIdentifier);
+        setDraftGame(offlineGame);
+        showToast("Mode Offline: Game PAI berhasil disusun dengan Mesin Kurikulum Lokal dan siap dimainkan!");
+        return;
+      }
+
       const { data } = await safeFetchJson<{ success: boolean; game?: PaiGameRecord; error?: string }>(
         "/api/pai-game/generate",
         {
@@ -209,7 +244,7 @@ export default function PaiSmartGameGeneratorGuru({
           body: JSON.stringify({
             ...form,
             guruNama,
-            guruIdentifier: guruNama.toLowerCase().replace(/[^a-z0-9]/g, "-")
+            guruIdentifier
           }),
           timeoutMs: 90000
         }
@@ -219,8 +254,11 @@ export default function PaiSmartGameGeneratorGuru({
       }
       setDraftGame(data.game);
       showToast("Alhamdulillah! Game PAI berhasil dibuat oleh Gemini AI. Silakan tinjau, preview, atau simpan.");
-    } catch (err: any) {
-      setGenerateError(err?.message || "Gagal terhubung ke layanan Gemini AI. Silakan coba lagi.");
+    } catch (err) {
+      console.warn("Fallback to offline PAI Game generator:", err);
+      const offlineGame = generateOfflinePaiGame(form, guruNama, guruIdentifier);
+      setDraftGame(offlineGame);
+      showToast("Mode Lokal Aktif: Game PAI berhasil dibuat secara offline dan siap dipreview atau diterbitkan.");
     } finally {
       setIsGenerating(false);
     }
@@ -235,20 +273,30 @@ export default function PaiSmartGameGeneratorGuru({
   const persistGameToServer = async (gameToSave: PaiGameRecord): Promise<PaiGameRecord | null> => {
     setIsSaving(true);
     try {
-      const { data } = await safeFetchJson<{ success: boolean; game?: PaiGameRecord; error?: string }>(
-        "/api/pai-game/games",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ game: gameToSave })
+      // Always persist locally first so offline mode never loses data
+      const localSaved = PaiGameOfflineStore.saveGame(gameToSave);
+
+      if (typeof navigator !== "undefined" && navigator.onLine !== false) {
+        try {
+          const { data } = await safeFetchJson<{ success: boolean; game?: PaiGameRecord; error?: string }>(
+            "/api/pai-game/games",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ game: localSaved })
+            }
+          );
+          if (data?.success && data?.game) {
+            PaiGameOfflineStore.saveGame(data.game);
+          }
+        } catch (syncErr) {
+          console.warn("Saved locally; server sync deferred until online:", syncErr);
         }
-      );
-      if (!data?.success || !data?.game) {
-        throw new Error(data?.error || "Gagal menyimpan game.");
       }
+
       await fetchLibraryAndResults();
       if (onGamesChanged) onGamesChanged();
-      return data.game;
+      return localSaved;
     } catch (err: any) {
       setGenerateError(err?.message || "Gagal menyimpan game ke database.");
       return null;
@@ -269,7 +317,14 @@ export default function PaiSmartGameGeneratorGuru({
   const handleDeleteGame = async (gameId: string, title: string) => {
     if (!window.confirm(`Hapus game "${title}" dari perpustakaan?`)) return;
     try {
-      await safeFetchJson(`/api/pai-game/games/${encodeURIComponent(gameId)}`, { method: "DELETE" });
+      PaiGameOfflineStore.deleteGame(gameId);
+      if (typeof navigator !== "undefined" && navigator.onLine !== false) {
+        try {
+          await safeFetchJson(`/api/pai-game/games/${encodeURIComponent(gameId)}`, { method: "DELETE" });
+        } catch {
+          // already removed locally
+        }
+      }
       // Also remove matching SharedMediaAjar item if published
       const shared = SharedMediaAjarStorage.getSharedItems();
       const matching = shared.filter((s) => s.paiGameId === gameId || s.sourceId === gameId);

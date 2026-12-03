@@ -26,6 +26,7 @@ import {
   isPlaceholderVideoUrl
 } from "../../utils/videoEmbed";
 import { isIndexedDbVideoUrl, resolveVideoBlobUrl } from "../../services/videoBlobStorage";
+import { useOnlineStatus } from "../../hooks/useOnlineStatus";
 
 export interface PaiVideoPlayerProps {
   videoKey: string;
@@ -72,6 +73,7 @@ export default function PaiVideoPlayer({
 }: PaiVideoPlayerProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const { isOnline } = useOnlineStatus();
 
   // Always guarantee a real playable video URL (user's link/upload or verified PAI YouTube video)
   const effectiveRawUrl = useMemo(() => {
@@ -401,16 +403,36 @@ export default function PaiVideoPlayer({
           {/* VIDEO SCREEN VIEWPORT (16:9) */}
           <div className="relative aspect-video bg-black flex items-center justify-center overflow-hidden">
             {isIframeEmbed && embedInfo.embedUrl ? (
-              <iframe
-                ref={iframeRef}
-                key={`${videoKey}-${iframeRefreshKey}`}
-                src={embedInfo.embedUrl}
-                className="w-full h-full border-0"
-                title={judul}
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                referrerPolicy="strict-origin-when-cross-origin"
-                allowFullScreen
-              />
+              !isOnline ? (
+                <div className="w-full h-full bg-slate-900 flex flex-col items-center justify-center p-6 text-center text-white space-y-3">
+                  <AlertCircle className="w-10 h-10 text-amber-400" />
+                  <div className="space-y-1 max-w-md">
+                    <h4 className="text-sm font-black text-amber-300">Mode Offline — Video Streaming</h4>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      Pemutaran video {embedInfo.type === "youtube" ? "YouTube" : "online"} memerlukan koneksi internet. Anda tetap dapat mengunduh ringkasan naskah materi atau memutar video MP4 lokal yang sudah diunggah.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDownloadNote}
+                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Unduh Ringkasan Naskah</span>
+                  </button>
+                </div>
+              ) : (
+                <iframe
+                  ref={iframeRef}
+                  key={`${videoKey}-${iframeRefreshKey}`}
+                  src={embedInfo.embedUrl}
+                  className="w-full h-full border-0"
+                  title={judul}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                  referrerPolicy="strict-origin-when-cross-origin"
+                  allowFullScreen
+                />
+              )
             ) : isDirectVideo ? (
               <div className="w-full h-full relative flex items-center justify-center bg-black">
                 {resolvedDirectUrl && !videoLoadError ? (

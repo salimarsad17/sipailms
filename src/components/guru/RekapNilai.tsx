@@ -25,7 +25,13 @@ import {
   Trash2,
   AlertTriangle,
   RotateCcw,
-  ExternalLink
+  ExternalLink,
+  Upload,
+  FileUp,
+  FileText,
+  AlertCircle,
+  CheckCircle2,
+  Save
 } from "lucide-react";
 import { RekapNilaiTotal, Siswa, Kelas, PengumpulanTugas, NilaiKhususPai, NilaiSemesterParalel } from "../../types";
 import { LOGO_WAY_KANAN } from "../../assets/logoWayKananBase64";
@@ -41,6 +47,7 @@ import PenilaianSemesterParalel from "./PenilaianSemesterParalel";
 interface RekapNilaiProps {
   rekapNilai: RekapNilaiTotal[];
   onUpdateNilai: (updated: RekapNilaiTotal) => void;
+  onBulkUpdateNilai?: (records: RekapNilaiTotal[]) => void;
   onDeleteNilai?: (siswaNisn: string) => void;
   students: Siswa[];
   classes: Kelas[];
@@ -57,6 +64,7 @@ interface RekapNilaiProps {
 export default function RekapNilai({
   rekapNilai,
   onUpdateNilai,
+  onBulkUpdateNilai,
   onDeleteNilai,
   students,
   classes,
@@ -144,6 +152,308 @@ export default function RekapNilai({
 
   // Print Mode State for LMS View
   const [isPrintLmsOpen, setIsPrintLmsOpen] = useState(false);
+
+  // Upload Nilai Modal States
+  const [isUploadRekapOpen, setIsUploadRekapOpen] = useState(false);
+  const [uploadRekapTab, setUploadRekapTab] = useState<"file" | "paste">("file");
+  const [uploadRekapRawText, setUploadRekapRawText] = useState("");
+  const [uploadParsedRecords, setUploadParsedRecords] = useState<RekapNilaiTotal[]>([]);
+  const [uploadRekapError, setUploadRekapError] = useState<string | null>(null);
+  const [rekapToast, setRekapToast] = useState<string | null>(null);
+
+  const showRekapToast = (msg: string) => {
+    setRekapToast(msg);
+    setTimeout(() => setRekapToast(null), 4000);
+  };
+
+  const clampScore = (val: unknown, fallback = 0): number => {
+    if (val === undefined || val === null || val === "") return fallback;
+    const num = Number(String(val).replace(",", ".").trim());
+    if (isNaN(num)) return fallback;
+    return Math.min(100, Math.max(0, Math.round(num)));
+  };
+
+  const cleanNisnCell = (raw: unknown): string => {
+    return String(raw ?? "")
+      .replace(/^="/, "")
+      .replace(/"$/, "")
+      .replace(/[^0-9]/g, "")
+      .trim();
+  };
+
+  const parseRekapMatrixRows = (matrix: unknown[][]) => {
+    const rows = matrix
+      .map((r) => (Array.isArray(r) ? r.map((c) => String(c ?? "").trim()) : []))
+      .filter((r) => r.some((c) => c !== ""));
+
+    if (rows.length === 0) {
+      setUploadRekapError("Berkas atau teks masih kosong.");
+      setUploadParsedRecords([]);
+      return;
+    }
+
+    // Find header row index if present
+    let headerIdx = -1;
+    let colMap = {
+      nisn: -1,
+      nama: -1,
+      kelas: -1,
+      kuis: -1,
+      tugas: -1,
+      diskusi: -1,
+      pts: -1,
+      pas: -1,
+      hafalan: -1,
+      sholat: -1,
+      wudhu: -1
+    };
+
+    for (let i = 0; i < Math.min(rows.length, 15); i++) {
+      const lowerRow = rows[i].map((c) => c.toLowerCase());
+      const hasNisn = lowerRow.some((c) => c.includes("nisn"));
+      const hasNama = lowerRow.some((c) => c.includes("nama"));
+      if (hasNisn || hasNama) {
+        headerIdx = i;
+        lowerRow.forEach((cell, idx) => {
+          if (cell.includes("nisn") && colMap.nisn === -1) colMap.nisn = idx;
+          else if ((cell.includes("nama") || cell === "siswa") && colMap.nama === -1) colMap.nama = idx;
+          else if ((cell.includes("kelas") || cell.includes("rombel")) && colMap.kelas === -1) colMap.kelas = idx;
+          else if (cell.includes("kuis") && colMap.kuis === -1) colMap.kuis = idx;
+          else if (cell.includes("tugas") && colMap.tugas === -1) colMap.tugas = idx;
+          else if (cell.includes("diskusi") && colMap.diskusi === -1) colMap.diskusi = idx;
+          else if (cell.includes("pts") && colMap.pts === -1) colMap.pts = idx;
+          else if (cell.includes("pas") && colMap.pas === -1) colMap.pas = idx;
+          else if ((cell.includes("hafalan") || cell.includes("juz")) && colMap.hafalan === -1) colMap.hafalan = idx;
+          else if (cell.includes("sholat") && colMap.sholat === -1) colMap.sholat = idx;
+          else if (cell.includes("wudhu") && colMap.wudhu === -1) colMap.wudhu = idx;
+        });
+        break;
+      }
+    }
+
+    const startRow = headerIdx >= 0 ? headerIdx + 1 : 0;
+    const parsed: RekapNilaiTotal[] = [];
+
+    for (let i = startRow; i < rows.length; i++) {
+      const cols = rows[i];
+      const joinedLower = cols.join(" ").toLowerCase();
+      if (
+        joinedLower.includes("rata-rata") ||
+        joinedLower.includes("mengetahui") ||
+        joinedLower.includes("kepala upt") ||
+        joinedLower.includes("=== kelompok") ||
+        joinedLower.startsWith("nip.")
+      ) {
+        continue;
+      }
+
+      let rawNisn = "";
+      let rawNama = "";
+      let rawKelas = "";
+      let kuis = 0, tugas = 0, diskusi = 0, pts = 0, pas = 0, hafalan = 0, sholat = 0, wudhu = 0;
+
+      if (headerIdx >= 0) {
+        rawNisn = colMap.nisn >= 0 ? cleanNisnCell(cols[colMap.nisn]) : "";
+        rawNama = colMap.nama >= 0 ? (cols[colMap.nama] || "").trim() : "";
+        rawKelas = colMap.kelas >= 0 ? (cols[colMap.kelas] || "").trim() : "";
+        kuis = colMap.kuis >= 0 ? clampScore(cols[colMap.kuis]) : 80;
+        tugas = colMap.tugas >= 0 ? clampScore(cols[colMap.tugas]) : 80;
+        diskusi = colMap.diskusi >= 0 ? clampScore(cols[colMap.diskusi]) : 80;
+        pts = colMap.pts >= 0 ? clampScore(cols[colMap.pts]) : 80;
+        pas = colMap.pas >= 0 ? clampScore(cols[colMap.pas]) : 80;
+        hafalan = colMap.hafalan >= 0 ? clampScore(cols[colMap.hafalan]) : 80;
+        sholat = colMap.sholat >= 0 ? clampScore(cols[colMap.sholat]) : 80;
+        wudhu = colMap.wudhu >= 0 ? clampScore(cols[colMap.wudhu]) : 80;
+      } else {
+        // Without header: check if first column is sequential row number ("1", "2"...) or NISN
+        const firstDigits = cleanNisnCell(cols[0]);
+        const hasNoCol = cols.length >= 11 && firstDigits.length <= 3 && cleanNisnCell(cols[1]).length >= 4;
+        const offset = hasNoCol ? 1 : 0;
+        rawNisn = cleanNisnCell(cols[offset]);
+        rawNama = (cols[offset + 1] || "").trim();
+        rawKelas = (cols[offset + 2] || "").trim();
+        kuis = clampScore(cols[offset + 3], 80);
+        tugas = clampScore(cols[offset + 4], 80);
+        diskusi = clampScore(cols[offset + 5], 80);
+        pts = clampScore(cols[offset + 6], 80);
+        pas = clampScore(cols[offset + 7], 80);
+        hafalan = clampScore(cols[offset + 8], 80);
+        sholat = clampScore(cols[offset + 9], 80);
+        wudhu = clampScore(cols[offset + 10], 80);
+      }
+
+      if (!rawNisn && !rawNama) continue;
+
+      const matchedStudent =
+        students.find((s) => cleanNisnCell(s.nisn) === rawNisn && rawNisn !== "") ||
+        students.find((s) => s.nama.trim().toLowerCase() === rawNama.toLowerCase());
+
+      const finalNisn = matchedStudent?.nisn || rawNisn;
+      const finalNama = matchedStudent?.nama || rawNama;
+      const finalKelas = matchedStudent?.kelasId || rawKelas || (selectedClass !== "Semua" ? selectedClass : classes[0]?.id || "VII-A");
+
+      if (!finalNisn || !finalNama) continue;
+
+      parsed.push({
+        siswaNisn: finalNisn,
+        siswaNama: finalNama,
+        kelasId: finalKelas,
+        formatifKuis: kuis,
+        formatifTugas: tugas,
+        formatifDiskusi: diskusi,
+        sumatifPts: pts,
+        sumatifPas: pas,
+        hafalanJuzAmmaScore: hafalan,
+        praktikSholat: sholat,
+        praktikWudhu: wudhu
+      });
+    }
+
+    if (parsed.length === 0) {
+      setUploadRekapError("Tidak ditemukan baris nilai siswa yang valid. Gunakan template Excel/CSV yang tersedia.");
+      setUploadParsedRecords([]);
+      return;
+    }
+
+    setUploadRekapError(null);
+    setUploadParsedRecords(parsed);
+  };
+
+  const parseRekapTextData = (text: string) => {
+    const lines = text.split(/\r?\n/).filter((l) => l.trim() !== "");
+    const matrix = lines.map((line) => {
+      if (line.includes("\t")) return line.split("\t");
+      if (line.includes(";")) return line.split(";");
+      return line.split(",");
+    });
+    parseRekapMatrixRows(matrix);
+  };
+
+  const handleUploadRekapFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const lowerName = file.name.toLowerCase();
+    const reader = new FileReader();
+
+    if (lowerName.endsWith(".xlsx") || lowerName.endsWith(".xls")) {
+      reader.onload = (ev) => {
+        try {
+          const data = new Uint8Array(ev.target?.result as ArrayBuffer);
+          const wb = XLSX.read(data, { type: "array" });
+          const sheet = wb.Sheets[wb.SheetNames[0]];
+          const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: "" });
+          setUploadRekapRawText(`File Excel: ${file.name} (${matrix.length} baris)`);
+          parseRekapMatrixRows(matrix);
+        } catch {
+          setUploadRekapError("Gagal membaca file Excel. Pastikan format .xlsx atau .xls valid.");
+        }
+      };
+      reader.readAsArrayBuffer(file);
+    } else {
+      reader.onload = (ev) => {
+        const content = (ev.target?.result as string) || "";
+        setUploadRekapRawText(content);
+        parseRekapTextData(content);
+      };
+      reader.readAsText(file);
+    }
+    e.target.value = "";
+  };
+
+  const handleDownloadTemplateRekapXls = () => {
+    const sourceRows = (filteredRecords.length > 0 ? filteredRecords : mergedRecords).slice(0, 50);
+    const rows = sourceRows.length > 0
+      ? sourceRows.map((r) => ({
+          NISN: r.siswaNisn,
+          "Nama Siswa": r.siswaNama,
+          Kelas: r.kelasId,
+          "Formatif Kuis": r.formatifKuis,
+          "Formatif Tugas": r.formatifTugas,
+          "Formatif Diskusi": r.formatifDiskusi,
+          "Sumatif PTS": r.sumatifPts,
+          "Sumatif PAS": r.sumatifPas,
+          "Hafalan Juz Amma": r.hafalanJuzAmmaScore,
+          "Praktik Sholat": r.praktikSholat,
+          "Praktik Wudhu": r.praktikWudhu
+        }))
+      : [
+          {
+            NISN: "0098765431",
+            "Nama Siswa": "Ahmad Fauzi",
+            Kelas: "VII-A",
+            "Formatif Kuis": 85,
+            "Formatif Tugas": 88,
+            "Formatif Diskusi": 84,
+            "Sumatif PTS": 82,
+            "Sumatif PAS": 86,
+            "Hafalan Juz Amma": 90,
+            "Praktik Sholat": 88,
+            "Praktik Wudhu": 89
+          }
+        ];
+
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws["!cols"] = [
+      { wch: 15 },
+      { wch: 26 },
+      { wch: 10 },
+      { wch: 14 },
+      { wch: 14 },
+      { wch: 15 },
+      { wch: 13 },
+      { wch: 13 },
+      { wch: 17 },
+      { wch: 15 },
+      { wch: 15 }
+    ];
+    const range = XLSX.utils.decode_range(ws["!ref"] || "A1:K2");
+    for (let R = range.s.r + 1; R <= range.e.r; ++R) {
+      const addr = XLSX.utils.encode_cell({ r: R, c: 0 });
+      if (ws[addr]) ws[addr].t = "s";
+    }
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Template_Rekap_Nilai");
+    XLSX.writeFile(wb, `Template_Upload_Rekap_Nilai_${selectedClass}.xlsx`);
+    showRekapToast("Template Excel Rekap Nilai berhasil diunduh!");
+  };
+
+  const handleDownloadTemplateRekapCsv = () => {
+    const header = "NISN,Nama Siswa,Kelas,Formatif Kuis,Formatif Tugas,Formatif Diskusi,Sumatif PTS,Sumatif PAS,Hafalan Juz Amma,Praktik Sholat,Praktik Wudhu\n";
+    const sourceRows = (filteredRecords.length > 0 ? filteredRecords : mergedRecords).slice(0, 50);
+    const body = sourceRows.length > 0
+      ? sourceRows
+          .map(
+            (r) =>
+              `="${r.siswaNisn}",${r.siswaNama},${r.kelasId},${r.formatifKuis},${r.formatifTugas},${r.formatifDiskusi},${r.sumatifPts},${r.sumatifPas},${r.hafalanJuzAmmaScore},${r.praktikSholat},${r.praktikWudhu}`
+          )
+          .join("\n")
+      : `="0098765431",Ahmad Fauzi,VII-A,85,88,84,82,86,90,88,89`;
+    const blob = new Blob(["\uFEFF" + header + body], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `Template_Upload_Rekap_Nilai_${selectedClass}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    showRekapToast("Template CSV Rekap Nilai berhasil diunduh!");
+  };
+
+  const handleConfirmUploadRekap = () => {
+    if (uploadParsedRecords.length === 0) return;
+    if (onBulkUpdateNilai) {
+      onBulkUpdateNilai(uploadParsedRecords);
+    } else {
+      uploadParsedRecords.forEach((rec) => onUpdateNilai(rec));
+    }
+    const count = uploadParsedRecords.length;
+    setIsUploadRekapOpen(false);
+    setUploadRekapRawText("");
+    setUploadParsedRecords([]);
+    setUploadRekapError(null);
+    showRekapToast(`Berhasil mengunggah dan menyimpan ${count} data rekap nilai siswa!`);
+  };
   const [printTanggalCetakLms, setPrintTanggalCetakLms] = useState<string>(() => {
     const now = new Date();
     const y = now.getFullYear();
@@ -1057,6 +1367,21 @@ export default function RekapNilai({
               ))}
             </select>
 
+            {/* Upload Nilai */}
+            <button
+              type="button"
+              onClick={() => {
+                setUploadRekapError(null);
+                setIsUploadRekapOpen(true);
+              }}
+              className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg shadow-xs flex items-center gap-1.5 transition cursor-pointer"
+              id="btn-upload-rekap-nilai"
+              title="Upload / Impor Nilai dari Excel atau CSV"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Upload Nilai</span>
+            </button>
+
             {/* Export Excel */}
             <button
               onClick={handleExportExcel}
@@ -1529,6 +1854,235 @@ export default function RekapNilai({
               <div className="pt-2 border-t border-slate-300 text-[8px] text-slate-500 flex justify-between items-center">
                 <span>Dokumen Resmi Rekap Nilai Akademik PAI • UPT SMPN 2 Rebang Tangkas</span>
                 <span>Dicetak pada: {formatDateIndoFull(printTanggalCetakLms)}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Toast Notification for Rekap Nilai */}
+      {rekapToast && (
+        <div className="fixed top-5 right-5 z-50 bg-slate-900 text-white text-xs px-4 py-3 rounded-xl shadow-2xl flex items-center gap-3 border border-emerald-500/40 animate-slideDown max-w-md">
+          <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+          <p className="font-semibold">{rekapToast}</p>
+        </div>
+      )}
+
+      {/* Upload & Import Rekap Nilai Modal */}
+      {isUploadRekapOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 animate-fadeIn">
+          <div className="bg-white rounded-2xl max-w-3xl w-full p-4 sm:p-6 shadow-2xl space-y-4 text-left border border-slate-200 max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-blue-100 text-blue-700 rounded-xl">
+                  <Upload className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                    Upload & Impor Rekap Nilai PAI
+                  </h3>
+                  <p className="text-[11px] sm:text-xs text-slate-500 font-medium">
+                    Unggah file Excel (.xlsx/.xls), CSV, atau tempel data nilai untuk memperbarui rekap siswa secara massal
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsUploadRekapOpen(false);
+                  setUploadRekapRawText("");
+                  setUploadParsedRecords([]);
+                  setUploadRekapError(null);
+                }}
+                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4 overflow-y-auto pr-1 flex-1 text-xs">
+              <div className="p-3.5 bg-blue-50/70 border border-blue-200/70 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <span className="font-bold text-blue-950 flex items-center gap-1.5">
+                    <FileSpreadsheet className="w-4 h-4 text-blue-700" />
+                    Mendukung Template & File Hasil Ekspor ERapor
+                  </span>
+                  <p className="text-[11px] text-blue-800 leading-relaxed">
+                    Kolom: <code className="bg-blue-100 px-1 py-0.5 rounded font-mono font-bold">NISN, Nama Siswa, Kelas, Kuis, Tugas, Diskusi, PTS, PAS, Hafalan, Sholat, Wudhu</code>
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleDownloadTemplateRekapXls}
+                    className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-lg shadow-xs flex items-center gap-1.5 transition cursor-pointer text-xs"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-amber-300" />
+                    <span>Template XLS</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadTemplateRekapCsv}
+                    className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 font-bold border border-slate-300 rounded-lg shadow-xs flex items-center gap-1 transition cursor-pointer text-xs"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-slate-600" />
+                    <span>Template CSV</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex border-b border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setUploadRekapTab("file")}
+                  className={`py-2 px-4 font-bold border-b-2 transition flex items-center gap-1.5 ${
+                    uploadRekapTab === "file"
+                      ? "border-blue-600 text-blue-700"
+                      : "border-transparent text-slate-400 hover:text-slate-600"
+                  }`}
+                >
+                  <FileUp className="w-4 h-4" />
+                  <span>Pilih Berkas Excel / CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUploadRekapTab("paste")}
+                  className={`py-2 px-4 font-bold border-b-2 transition flex items-center gap-1.5 ${
+                    uploadRekapTab === "paste"
+                      ? "border-blue-600 text-blue-700"
+                      : "border-transparent text-slate-400 hover:text-slate-600"
+                  }`}
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>Tempel Data dari Excel</span>
+                </button>
+              </div>
+
+              {uploadRekapTab === "file" ? (
+                <div className="border-2 border-dashed border-slate-300 hover:border-blue-500 rounded-2xl p-6 text-center space-y-3 bg-slate-50/50 transition">
+                  <div className="p-3 bg-blue-100 text-blue-700 rounded-full w-12 h-12 mx-auto flex items-center justify-center">
+                    <Upload className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <span className="block font-bold text-slate-800 text-sm">
+                      Pilih berkas nilai (.xlsx, .xls, .csv, atau .txt)
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      Bisa langsung mengunggah file hasil Unduh Template atau file hasil Ekspor ERapor
+                    </span>
+                  </div>
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv,.txt"
+                    onChange={handleUploadRekapFile}
+                    className="block w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-blue-600 file:text-white hover:file:bg-blue-700 file:cursor-pointer cursor-pointer"
+                  />
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <label className="block font-bold text-slate-700">
+                    Tempel Baris Data Nilai (Salin dari Excel / Google Sheets):
+                  </label>
+                  <textarea
+                    rows={5}
+                    value={uploadRekapRawText}
+                    onChange={(e) => {
+                      setUploadRekapRawText(e.target.value);
+                      parseRekapTextData(e.target.value);
+                    }}
+                    placeholder={"0098765431\tAhmad Fauzi\tVII-A\t85\t88\t84\t82\t86\t90\t88\t89"}
+                    className="w-full p-3 font-mono text-xs bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              {uploadRekapError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl flex items-center gap-2 font-medium">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{uploadRekapError}</span>
+                </div>
+              )}
+
+              {uploadParsedRecords.length > 0 && (
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    Pratinjau Data Nilai ({uploadParsedRecords.length} Siswa Siap Disimpan)
+                  </span>
+                  <div className="max-h-52 overflow-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-left border-collapse text-[11px]">
+                      <thead className="bg-slate-100 text-slate-600 font-bold sticky top-0">
+                        <tr>
+                          <th className="p-2">No</th>
+                          <th className="p-2">NISN</th>
+                          <th className="p-2">Nama Siswa</th>
+                          <th className="p-2">Kelas</th>
+                          <th className="p-2 text-center">Kuis</th>
+                          <th className="p-2 text-center">Tugas</th>
+                          <th className="p-2 text-center">Diskusi</th>
+                          <th className="p-2 text-center">PTS</th>
+                          <th className="p-2 text-center">PAS</th>
+                          <th className="p-2 text-center">Hafalan</th>
+                          <th className="p-2 text-center">Sholat</th>
+                          <th className="p-2 text-center">Wudhu</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {uploadParsedRecords.map((rec, idx) => (
+                          <tr key={`${rec.siswaNisn}-${idx}`} className="hover:bg-slate-50">
+                            <td className="p-2 text-slate-400 font-bold">{idx + 1}</td>
+                            <td className="p-2 font-mono font-bold text-slate-800">{rec.siswaNisn}</td>
+                            <td className="p-2 font-bold text-slate-900">{rec.siswaNama}</td>
+                            <td className="p-2">
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 font-bold">
+                                {rec.kelasId}
+                              </span>
+                            </td>
+                            <td className="p-2 text-center font-semibold">{rec.formatifKuis}</td>
+                            <td className="p-2 text-center font-semibold">{rec.formatifTugas}</td>
+                            <td className="p-2 text-center font-semibold">{rec.formatifDiskusi}</td>
+                            <td className="p-2 text-center font-semibold">{rec.sumatifPts}</td>
+                            <td className="p-2 text-center font-semibold">{rec.sumatifPas}</td>
+                            <td className="p-2 text-center font-semibold text-emerald-700">{rec.hafalanJuzAmmaScore}</td>
+                            <td className="p-2 text-center font-semibold">{rec.praktikSholat}</td>
+                            <td className="p-2 text-center font-semibold">{rec.praktikWudhu}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2 shrink-0">
+              <span className="text-slate-400 text-[11px] font-medium">
+                {uploadParsedRecords.length > 0
+                  ? `${uploadParsedRecords.length} nilai siswa siap diperbarui.`
+                  : "Pilih file atau tempel data terlebih dahulu."}
+              </span>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsUploadRekapOpen(false);
+                    setUploadRekapRawText("");
+                    setUploadParsedRecords([]);
+                    setUploadRekapError(null);
+                  }}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl transition text-xs"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={uploadParsedRecords.length === 0}
+                  onClick={handleConfirmUploadRekap}
+                  className="px-5 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-bold rounded-xl shadow-md transition flex items-center gap-1.5 text-xs"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>Simpan Nilai ({uploadParsedRecords.length} Siswa)</span>
+                </button>
               </div>
             </div>
           </div>

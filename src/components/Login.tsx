@@ -28,6 +28,7 @@ import {
 import { Guru, Siswa, Kelas, UserAccount, DataSekolah } from "../types";
 import { DataService } from "../data/initialData";
 import { autoSyncAccountsToSupabase } from "../lib/supabaseSyncManager";
+import { PWAInstallButton } from "./common/PWAComponents";
 
 interface LoginProps {
   onLoginGuru: (nip: string) => void;
@@ -397,10 +398,13 @@ export default function Login({
               <School className="w-3.5 h-3.5 text-amber-300 shrink-0" />
               <span>{sekolah?.namaSekolah || "UPT SMPN 2 Rebang Tangkas"}</span>
             </div>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-400/15 border border-amber-300/35 text-[10px] sm:text-[11px] font-extrabold text-amber-200 tracking-wider uppercase">
-              <Sparkles className="w-3 h-3 text-amber-300" />
-              <span>PAI Digital SMP</span>
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <PWAInstallButton variant="login" />
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-400/15 border border-amber-300/35 text-[10px] sm:text-[11px] font-extrabold text-amber-200 tracking-wider uppercase">
+                <Sparkles className="w-3 h-3 text-amber-300" />
+                <span>PAI Digital SMP</span>
+              </span>
+            </div>
           </div>
 
           {/* Main Hero Image Frame — Exact 2752:1536 Ratio, Zero Cropping, Full Clarity */}

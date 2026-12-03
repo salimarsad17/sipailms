@@ -26,6 +26,8 @@ import {
 import { DataService } from "../data/initialData";
 import { SharedMediaAjarItem, SharedMediaSubmission } from "../services/sharedMediaAjarStorage";
 
+const isOffline = () => typeof navigator !== "undefined" && navigator.onLine === false;
+
 // ====================================================================
 // 1. JURNAL GURU SYNC
 // ====================================================================
@@ -74,6 +76,7 @@ export function mapSupabaseRowToJurnal(row: any): JurnalMengajar {
 export async function autoSyncJurnalToSupabase(
   jurnals: JurnalMengajar | JurnalMengajar[]
 ): Promise<boolean> {
+  if (isOffline()) return false;
   const list = Array.isArray(jurnals) ? jurnals : [jurnals];
   if (list.length === 0) return true;
 
@@ -91,6 +94,7 @@ export async function autoSyncJurnalToSupabase(
 }
 
 export async function deleteJurnalFromSupabase(id: string): Promise<void> {
+  if (isOffline()) return;
   try {
     await supabase.from("jurnal_guru").delete().eq("id", id);
     await supabase.from("app_store").upsert([
@@ -147,6 +151,7 @@ export function mapSupabaseRowToPengumpulan(row: any): PengumpulanTugas {
 export async function autoSyncPengumpulanToSupabase(
   submissions: PengumpulanTugas | PengumpulanTugas[]
 ): Promise<boolean> {
+  if (isOffline()) return false;
   const list = Array.isArray(submissions) ? submissions : [submissions];
   if (list.length === 0) return true;
 
@@ -238,6 +243,7 @@ export function mapSupabaseRowToPesan(row: any): PesanPai {
 export async function autoSyncPesanToSupabase(
   pesanList: PesanPai | PesanPai[]
 ): Promise<boolean> {
+  if (isOffline()) return false;
   const list = Array.isArray(pesanList) ? pesanList : [pesanList];
   if (list.length === 0) return true;
 
@@ -255,6 +261,7 @@ export async function autoSyncPesanToSupabase(
 }
 
 export async function deletePesanFromSupabase(id: string): Promise<void> {
+  if (isOffline()) return;
   try {
     await supabase.from("pesan_pai").delete().eq("id", id);
     await supabase.from("app_store").upsert([
@@ -270,6 +277,7 @@ export async function deletePesanFromSupabase(id: string): Promise<void> {
 // ====================================================================
 
 export async function autoSyncSekolahToSupabase(sekolah: DataSekolah): Promise<boolean> {
+  if (isOffline()) return false;
   try {
     await supabase.from("sekolah").upsert({
       id: "sekolah-utama",
@@ -292,6 +300,7 @@ export async function autoSyncSekolahToSupabase(sekolah: DataSekolah): Promise<b
 }
 
 export async function autoSyncGuruToSupabase(guru: Guru): Promise<boolean> {
+  if (isOffline()) return false;
   try {
     await supabase.from("guru").upsert({
       nip: guru.nip,
@@ -318,6 +327,7 @@ export async function autoSyncGuruToSupabase(guru: Guru): Promise<boolean> {
 // ====================================================================
 
 export async function autoSyncKelasToSupabase(kelasList: Kelas[]): Promise<boolean> {
+  if (isOffline()) return false;
   try {
     if (kelasList.length > 0) {
       const rows = kelasList.map((k) => ({
@@ -342,6 +352,7 @@ export async function autoSyncKelasToSupabase(kelasList: Kelas[]): Promise<boole
 }
 
 export async function deleteKelasFromSupabase(id: string, remaining: Kelas[]): Promise<void> {
+  if (isOffline()) return;
   try {
     await supabase.from("kelas").delete().eq("id", id);
     await supabase.from("app_store").upsert([
@@ -353,6 +364,7 @@ export async function deleteKelasFromSupabase(id: string, remaining: Kelas[]): P
 }
 
 export async function autoSyncSiswaToSupabase(siswaList: Siswa[]): Promise<boolean> {
+  if (isOffline()) return false;
   try {
     if (siswaList.length > 0) {
       const rows = siswaList.map((s) => ({
@@ -379,6 +391,7 @@ export async function autoSyncSiswaToSupabase(siswaList: Siswa[]): Promise<boole
 }
 
 export async function deleteSiswaFromSupabase(nisn: string, remaining: Siswa[]): Promise<void> {
+  if (isOffline()) return;
   try {
     await supabase.from("siswa").delete().eq("nisn", nisn);
     await supabase.from("app_store").upsert([
@@ -394,6 +407,7 @@ export async function deleteSiswaFromSupabase(nisn: string, remaining: Siswa[]):
 // ====================================================================
 
 export async function autoSyncRekapNilaiToSupabase(rekapList: RekapNilaiTotal[]): Promise<boolean> {
+  if (isOffline()) return false;
   try {
     if (rekapList.length > 0) {
       const rows = rekapList.map((r) => ({
@@ -423,6 +437,7 @@ export async function autoSyncRekapNilaiToSupabase(rekapList: RekapNilaiTotal[])
 }
 
 export async function autoSyncNilaiParalelToSupabase(paralelList: NilaiSemesterParalel[]): Promise<boolean> {
+  if (isOffline()) return false;
   try {
     await supabase.from("app_store").upsert([
       { key: "nilai_paralel", value: paralelList, updated_at: new Date().toISOString() }
@@ -439,6 +454,7 @@ export async function autoSyncNilaiParalelToSupabase(paralelList: NilaiSemesterP
 // ====================================================================
 
 export async function autoSyncTugasToSupabase(tugasList: TugasLms[]): Promise<boolean> {
+  if (isOffline()) return false;
   try {
     if (tugasList.length > 0) {
       const rows = tugasList.map((t) => ({
@@ -464,6 +480,7 @@ export async function autoSyncTugasToSupabase(tugasList: TugasLms[]): Promise<bo
 }
 
 export async function deleteTugasFromSupabase(id: string, remaining: TugasLms[]): Promise<void> {
+  if (isOffline()) return;
   try {
     await supabase.from("tugas_lms").delete().eq("id", id);
     await supabase.from("app_store").upsert([
@@ -475,6 +492,7 @@ export async function deleteTugasFromSupabase(id: string, remaining: TugasLms[])
 }
 
 export async function autoSyncAccountsToSupabase(accountsList: UserAccount[]): Promise<boolean> {
+  if (isOffline()) return false;
   try {
     if (accountsList.length > 0) {
       const rows = accountsList.map((a) => ({
@@ -501,6 +519,7 @@ export async function autoSyncAccountsToSupabase(accountsList: UserAccount[]): P
 }
 
 export async function deleteAccountFromSupabase(accountId?: string, identifier?: string): Promise<boolean> {
+  if (isOffline()) return false;
   try {
     if (accountId) {
       await supabase.from("accounts").delete().eq("id", accountId);
@@ -520,6 +539,7 @@ export async function deleteAccountFromSupabase(accountId?: string, identifier?:
 }
 
 export async function autoSyncPerangkatToSupabase(perangkatList: PerangkatAjar[]): Promise<boolean> {
+  if (isOffline()) return false;
   try {
     await supabase.from("app_store").upsert([
       { key: "perangkat_ajar", value: perangkatList, updated_at: new Date().toISOString() }
@@ -532,6 +552,7 @@ export async function autoSyncPerangkatToSupabase(perangkatList: PerangkatAjar[]
 }
 
 export async function autoSyncAttitudeToSupabase(attitudes: CatatanSikapSiswa[]): Promise<boolean> {
+  if (isOffline()) return false;
   try {
     await supabase.from("app_store").upsert([
       { key: "catatan_sikap", value: attitudes, updated_at: new Date().toISOString() }
@@ -544,6 +565,7 @@ export async function autoSyncAttitudeToSupabase(attitudes: CatatanSikapSiswa[])
 }
 
 export async function autoSyncWorshipToSupabase(worships: JurnalIbadahHarian[]): Promise<boolean> {
+  if (isOffline()) return false;
   try {
     await supabase.from("app_store").upsert([
       { key: "jurnal_ibadah", value: worships, updated_at: new Date().toISOString() }
@@ -556,6 +578,7 @@ export async function autoSyncWorshipToSupabase(worships: JurnalIbadahHarian[]):
 }
 
 export async function autoSyncNilaiKhususToSupabase(nilaiKhusus: NilaiKhususPai[]): Promise<boolean> {
+  if (isOffline()) return false;
   try {
     await supabase.from("app_store").upsert([
       { key: "nilai_khusus", value: nilaiKhusus, updated_at: new Date().toISOString() }
@@ -568,6 +591,7 @@ export async function autoSyncNilaiKhususToSupabase(nilaiKhusus: NilaiKhususPai[
 }
 
 export async function autoSyncJadwalToSupabase(jadwalList: JadwalPelajaranItem[]): Promise<boolean> {
+  if (isOffline()) return false;
   try {
     await supabase.from("app_store").upsert([
       { key: "jadwal_pelajaran", value: jadwalList, updated_at: new Date().toISOString() }
@@ -580,6 +604,7 @@ export async function autoSyncJadwalToSupabase(jadwalList: JadwalPelajaranItem[]
 }
 
 export async function autoSyncBabPelajaranToSupabase(babList: BabPelajaran[]): Promise<boolean> {
+  if (isOffline()) return false;
   try {
     await supabase.from("app_store").upsert([
       { key: "bab_pelajaran", value: babList, updated_at: new Date().toISOString() }
@@ -618,6 +643,7 @@ export interface SupabaseFullDatasets {
 }
 
 export async function fetchFullDatasetsFromSupabase(): Promise<SupabaseFullDatasets | null> {
+  if (isOffline()) return null;
   try {
     const result: SupabaseFullDatasets = {};
     let foundAny = false;
@@ -713,6 +739,7 @@ export async function fetchFullDatasetsFromSupabase(): Promise<SupabaseFullDatas
 }
 
 export async function fetchJurnalFromSupabase(): Promise<JurnalMengajar[] | null> {
+  if (isOffline()) return null;
   try {
     const { data: storeRow } = await supabase.from("app_store").select("value").eq("key", "jurnal").single();
     if (storeRow?.value && Array.isArray(storeRow.value) && storeRow.value.length > 0) return storeRow.value;
@@ -723,6 +750,7 @@ export async function fetchJurnalFromSupabase(): Promise<JurnalMengajar[] | null
 }
 
 export async function fetchPengumpulanFromSupabase(): Promise<PengumpulanTugas[] | null> {
+  if (isOffline()) return null;
   try {
     const { data: storeRow } = await supabase.from("app_store").select("value").eq("key", "pengumpulan").single();
     if (storeRow?.value && Array.isArray(storeRow.value) && storeRow.value.length > 0) return storeRow.value;
@@ -733,6 +761,7 @@ export async function fetchPengumpulanFromSupabase(): Promise<PengumpulanTugas[]
 }
 
 export async function fetchPesanFromSupabase(): Promise<PesanPai[] | null> {
+  if (isOffline()) return null;
   try {
     const { data: storeRow } = await supabase.from("app_store").select("value").eq("key", "pesan").single();
     if (storeRow?.value && Array.isArray(storeRow.value) && storeRow.value.length > 0) return storeRow.value;

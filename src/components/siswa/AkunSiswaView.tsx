@@ -44,7 +44,7 @@ interface AkunSiswaViewProps {
   siswa: Siswa;
   sekolah: DataSekolah;
   classes?: Kelas[];
-  onUpdateSiswa?: (updatedSiswa: Siswa) => void;
+  onUpdateSiswa?: (updatedSiswa: Siswa, oldNisn?: string) => void;
   onNavigateToPesan: () => void;
   onNavigateToDashboard?: () => void;
 }
@@ -214,14 +214,25 @@ export default function AkunSiswaView({
   const handleSaveCard = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editForm.nama.trim()) {
-      alert("Harap isi nama lengkap siswa!");
+      showToast("Harap isi nama lengkap siswa!", "info");
       return;
+    }
+
+    const cleanNisn = (editForm.nisn || "").replace(/[^0-9]/g, "").trim() || siswa.nisn;
+    if (cleanNisn !== siswa.nisn) {
+      const existingStudents = DataService.getSiswa();
+      const duplicate = existingStudents.some((s) => (s.nisn || "").trim() === cleanNisn);
+      if (duplicate) {
+        showToast(`NISN "${cleanNisn}" sudah dipakai oleh siswa lain.`, "info");
+        return;
+      }
     }
 
     const updated: KartuPelajarData = {
       ...editForm,
+      nisn: cleanNisn,
       nama: editForm.nama.trim(),
-      nis: editForm.nis.trim() || `2026${siswa.nisn.slice(-4) || "001"}`,
+      nis: editForm.nis.trim() || `2026${cleanNisn.slice(-4) || "001"}`,
       alamat: editForm.alamat.trim() || "Kp. Simpang Tiga, Kec. Rebang Tangkas, Kab. Way Kanan",
       namaSekolah: currentNamaSekolah || "UPT SMPN 2 REBANG TANGKAS",
       kepalaSekolah: currentNamaKepsek,
@@ -230,26 +241,35 @@ export default function AkunSiswaView({
 
     setKartuData(updated);
     try {
-      localStorage.setItem(storageKey, JSON.stringify(updated));
+      const newStorageKey = `sipailms_kartu_pelajar_${cleanNisn}`;
+      localStorage.setItem(newStorageKey, JSON.stringify(updated));
+      if (cleanNisn !== siswa.nisn) {
+        localStorage.removeItem(storageKey);
+      }
     } catch {
       // Storage safety
     }
 
     // Propagate changes to Siswa model if available
     if (onUpdateSiswa) {
-      onUpdateSiswa({
-        ...siswa,
-        nama: updated.nama,
-        kelasId: updated.kelasId,
-        nis: updated.nis,
-        alamat: updated.alamat,
-        foto: updated.foto,
-        tempatTanggalLahir: updated.tempatTanggalLahir
-      });
+      onUpdateSiswa(
+        {
+          ...siswa,
+          nisn: cleanNisn,
+          nama: updated.nama,
+          kelasId: updated.kelasId,
+          gender: updated.gender === "Perempuan" ? "Perempuan" : "Laki-laki",
+          nis: updated.nis,
+          alamat: updated.alamat,
+          foto: updated.foto,
+          tempatTanggalLahir: updated.tempatTanggalLahir
+        },
+        siswa.nisn
+      );
     }
 
     setIsEditModalOpen(false);
-    showToast("Data Kartu Pelajar berhasil disimpan!", "success");
+    showToast("Data Kartu Pelajar & NISN berhasil disimpan!", "success");
   };
 
   // Delete / Reset Card Data
@@ -1549,8 +1569,11 @@ export default function AkunSiswaView({
                   </label>
                   <input
                     type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    required
                     value={editForm.nisn}
-                    onChange={(e) => setEditForm({ ...editForm, nisn: e.target.value })}
+                    onChange={(e) => setEditForm({ ...editForm, nisn: e.target.value.replace(/[^0-9]/g, "") })}
                     className="w-full p-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 bg-white text-slate-800 font-mono font-bold"
                   />
                 </div>

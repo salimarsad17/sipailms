@@ -86,6 +86,7 @@ import PengaturanAkun from "./components/common/PengaturanAkun";
 import GuruPhotoFrame from "./components/common/GuruPhotoFrame";
 import NotificationBell from "./components/common/NotificationBell";
 import RunningTextTicker from "./components/common/RunningTextTicker";
+import { OfflineIndicator, PWAInstallButton } from "./components/common/PWAComponents";
 import { supabase } from "./lib/supabase";
 import {
   fetchFullDatasetsFromSupabase,
@@ -110,6 +111,7 @@ import {
   autoSyncJadwalToSupabase,
   autoSyncBabPelajaranToSupabase,
   deleteSiswaFromSupabase,
+  deleteAccountFromSupabase,
   deleteKelasFromSupabase,
   deleteTugasFromSupabase,
   deleteJurnalFromSupabase,
@@ -363,9 +365,237 @@ export default function App() {
     autoSyncNilaiParalelToSupabase(updatedParalel).catch(() => {});
   };
 
-  const handleUpdateSingleSiswa = (updatedStudent: Siswa) => {
-    const updated = students.map((s) => (s.nisn === updatedStudent.nisn ? updatedStudent : s));
-    handleUpdateStudents(updated);
+  const handleSaveStudentEdit = (oldNisn: string, updatedStudent: Siswa) => {
+    const cleanOld = (oldNisn || "").trim();
+    const cleanNew = (updatedStudent.nisn || "").trim();
+    if (!cleanNew || !updatedStudent.nama.trim()) return;
+
+    const normalizedStudent: Siswa = {
+      ...updatedStudent,
+      nisn: cleanNew,
+      nama: updatedStudent.nama.trim()
+    };
+
+    const hasOldMatch = students.some((s) => (s.nisn || "").trim() === cleanOld);
+    const updatedStudentsList = sortStudentsByName(
+      hasOldMatch
+        ? students.map((s) => ((s.nisn || "").trim() === cleanOld ? normalizedStudent : s))
+        : [...students, normalizedStudent]
+    );
+
+    if (!cleanOld || cleanOld === cleanNew) {
+      handleUpdateStudents(updatedStudentsList);
+      return;
+    }
+
+    // NISN changed: cascade migrate all linked records so no grades/history/accounts are lost
+    setStudents(updatedStudentsList);
+    DataService.saveSiswa(updatedStudentsList);
+
+    const updatedRekap = rekapNilai.map((rec) =>
+      (rec.siswaNisn || "").trim() === cleanOld
+        ? {
+            ...rec,
+            siswaNisn: cleanNew,
+            siswaNama: normalizedStudent.nama,
+            kelasId: normalizedStudent.kelasId
+          }
+        : rec
+    );
+    const hasNewRekap = updatedRekap.some((r) => (r.siswaNisn || "").trim() === cleanNew);
+    if (!hasNewRekap) {
+      updatedRekap.push({
+        siswaNisn: cleanNew,
+        siswaNama: normalizedStudent.nama,
+        kelasId: normalizedStudent.kelasId,
+        formatifKuis: 80,
+        formatifTugas: 82,
+        formatifDiskusi: 84,
+        sumatifPts: 80,
+        sumatifPas: 83,
+        hafalanJuzAmmaScore: 85,
+        praktikSholat: 86,
+        praktikWudhu: 84
+      });
+    }
+    setRekapNilai(updatedRekap);
+    DataService.saveRekapNilai(updatedRekap);
+
+    const updatedParalel = nilaiParalelList.map((rec) =>
+      !rec.isDeleted && (rec.siswaNisn || "").trim() === cleanOld
+        ? {
+            ...rec,
+            siswaNisn: cleanNew,
+            siswaNama: normalizedStudent.nama,
+            kelasParalel: normalizedStudent.kelasId
+          }
+        : rec
+    );
+    setNilaiParalelList(updatedParalel);
+    DataService.saveNilaiSemesterParalel(updatedParalel);
+
+    const updatedAttitudes = attitudes.map((a) =>
+      (a.siswaNisn || "").trim() === cleanOld
+        ? {
+            ...a,
+            siswaNisn: cleanNew,
+            siswaNama: normalizedStudent.nama,
+            kelasId: normalizedStudent.kelasId
+          }
+        : a
+    );
+    setAttitudes(updatedAttitudes);
+    DataService.saveCatatanSikap(updatedAttitudes);
+
+    const updatedWorships = worships.map((w) =>
+      (w.siswaNisn || "").trim() === cleanOld
+        ? {
+            ...w,
+            siswaNisn: cleanNew,
+            siswaNama: normalizedStudent.nama,
+            kelasId: normalizedStudent.kelasId
+          }
+        : w
+    );
+    setWorships(updatedWorships);
+    DataService.saveIbadah(updatedWorships);
+
+    const updatedNilaiKhusus = nilaiKhusus.map((nk) =>
+      (nk.siswaNisn || "").trim() === cleanOld
+        ? {
+            ...nk,
+            siswaNisn: cleanNew,
+            siswaNama: normalizedStudent.nama,
+            kelasId: normalizedStudent.kelasId
+          }
+        : nk
+    );
+    setNilaiKhusus(updatedNilaiKhusus);
+    DataService.saveNilaiKhusus(updatedNilaiKhusus);
+
+    const updatedSubmissions = submissions.map((sub) =>
+      (sub.siswaNisn || "").trim() === cleanOld
+        ? {
+            ...sub,
+            siswaNisn: cleanNew,
+            siswaNama: normalizedStudent.nama,
+            kelasId: normalizedStudent.kelasId
+          }
+        : sub
+    );
+    setSubmissions(updatedSubmissions);
+    DataService.savePengumpulan(updatedSubmissions);
+
+    const updatedPesan = pesanList.map((m) => {
+      const next = { ...m };
+      let changed = false;
+      if (m.senderRole === "SISWA" && (m.senderId || "").trim() === cleanOld) {
+        next.senderId = cleanNew;
+        next.senderNama = normalizedStudent.nama;
+        changed = true;
+      }
+      if ((m.recipientId || "").trim() === cleanOld) {
+        next.recipientId = cleanNew;
+        next.recipientNama = normalizedStudent.nama;
+        changed = true;
+      }
+      return changed ? next : m;
+    });
+    setPesanList(updatedPesan);
+    DataService.savePesan(updatedPesan);
+
+    // Migrate login account preserving custom password
+    const currentAccounts = DataService.getAccounts();
+    const oldAcc = currentAccounts.find(
+      (a) => a.role === "siswa" && (a.identifier || "").trim().toLowerCase() === cleanOld.toLowerCase()
+    );
+    const filteredAccounts = currentAccounts.filter(
+      (a) =>
+        !(
+          a.role === "siswa" &&
+          ((a.identifier || "").trim().toLowerCase() === cleanOld.toLowerCase() ||
+            (a.identifier || "").trim().toLowerCase() === cleanNew.toLowerCase())
+        )
+    );
+    const migratedAccount: UserAccount = oldAcc
+      ? {
+          ...oldAcc,
+          identifier: cleanNew,
+          nama: normalizedStudent.nama,
+          kelasId: normalizedStudent.kelasId,
+          kontak: normalizedStudent.kontakOrangTua || oldAcc.kontak
+        }
+      : {
+          id: `acc-siswa-${cleanNew}`,
+          role: "siswa",
+          identifier: cleanNew,
+          password: "123",
+          nama: normalizedStudent.nama,
+          kelasId: normalizedStudent.kelasId,
+          gender: normalizedStudent.gender,
+          kontak: normalizedStudent.kontakOrangTua,
+          registeredAt: new Date().toISOString()
+        };
+    const updatedAccounts = [...filteredAccounts, migratedAccount];
+    DataService.saveAccounts(updatedAccounts);
+    setAccountsCount(updatedAccounts.length);
+
+    // Migrate Guru Wali meeting records
+    const updatedPertemuan = DataService.getPertemuanMurid().map((p) =>
+      (p.siswaNisn || "").trim() === cleanOld
+        ? {
+            ...p,
+            siswaNisn: cleanNew,
+            siswaNama: normalizedStudent.nama,
+            kelasId: normalizedStudent.kelasId
+          }
+        : p
+    );
+    DataService.savePertemuanMurid(updatedPertemuan);
+
+    // Migrate student-specific localStorage caches
+    try {
+      const oldCard = localStorage.getItem(`sipailms_kartu_pelajar_${cleanOld}`);
+      if (oldCard) {
+        localStorage.setItem(`sipailms_kartu_pelajar_${cleanNew}`, oldCard);
+        localStorage.removeItem(`sipailms_kartu_pelajar_${cleanOld}`);
+      }
+      const oldQuiz = localStorage.getItem(`quiz_scores_${cleanOld}`);
+      if (oldQuiz) {
+        localStorage.setItem(`quiz_scores_${cleanNew}`, oldQuiz);
+        localStorage.removeItem(`quiz_scores_${cleanOld}`);
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    // Keep logged-in student session intact if they edited their own NISN
+    if (loggedSiswaNisn.trim() === cleanOld) {
+      setLoggedSiswaNisn(cleanNew);
+      try {
+        sessionStorage.setItem("pai_lms_logged_siswa_nisn", cleanNew);
+        localStorage.setItem("pai_lms_logged_siswa_nisn", cleanNew);
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    // Sync to Supabase (remove old NISN row then upsert updated list)
+    deleteSiswaFromSupabase(cleanOld, updatedStudentsList).catch(() => {});
+    deleteAccountFromSupabase(undefined, cleanOld).catch(() => {});
+    autoSyncSiswaToSupabase(updatedStudentsList).catch(() => {});
+    autoSyncAccountsToSupabase(updatedAccounts).catch(() => {});
+    autoSyncRekapNilaiToSupabase(updatedRekap).catch(() => {});
+    autoSyncNilaiParalelToSupabase(updatedParalel).catch(() => {});
+    autoSyncAttitudeToSupabase(updatedAttitudes).catch(() => {});
+    autoSyncWorshipToSupabase(updatedWorships).catch(() => {});
+    autoSyncNilaiKhususToSupabase(updatedNilaiKhusus).catch(() => {});
+    autoSyncPengumpulanToSupabase(updatedSubmissions).catch(() => {});
+    autoSyncPesanToSupabase(updatedPesan).catch(() => {});
+  };
+
+  const handleUpdateSingleSiswa = (updatedStudent: Siswa, oldNisn?: string) => {
+    handleSaveStudentEdit(oldNisn || updatedStudent.nisn, updatedStudent);
   };
 
   const handleDeleteStudent = (targetNisn: string) => {
@@ -530,7 +760,16 @@ export default function App() {
   useEffect(() => {
     let isMounted = true;
     purgeGoogleSheetsConnection();
-    syncFromSupabaseNow();
+    if (typeof navigator === "undefined" || navigator.onLine !== false) {
+      syncFromSupabaseNow();
+    }
+
+    const handleBackOnline = () => {
+      if (isMounted) {
+        syncFromSupabaseNow();
+      }
+    };
+    window.addEventListener("online", handleBackOnline);
 
     // Subscribe to Supabase realtime changes for pesan_pai, jurnal_guru, pengumpulan_tugas
     const channel = supabase
@@ -539,6 +778,7 @@ export default function App() {
         "postgres_changes",
         { event: "*", schema: "public", table: "pesan_pai" },
         async () => {
+          if (typeof navigator !== "undefined" && !navigator.onLine) return;
           const fresh = await fetchPesanFromSupabase();
           if (isMounted && fresh) {
             setPesanList(fresh);
@@ -550,6 +790,7 @@ export default function App() {
         "postgres_changes",
         { event: "*", schema: "public", table: "jurnal_guru" },
         async () => {
+          if (typeof navigator !== "undefined" && !navigator.onLine) return;
           const fresh = await fetchJurnalFromSupabase();
           if (isMounted && fresh) {
             setJurnals(fresh);
@@ -561,6 +802,7 @@ export default function App() {
         "postgres_changes",
         { event: "*", schema: "public", table: "pengumpulan_tugas" },
         async () => {
+          if (typeof navigator !== "undefined" && !navigator.onLine) return;
           const fresh = await fetchPengumpulanFromSupabase();
           if (isMounted && fresh) {
             setSubmissions(fresh);
@@ -572,6 +814,7 @@ export default function App() {
 
     return () => {
       isMounted = false;
+      window.removeEventListener("online", handleBackOnline);
       supabase.removeChannel(channel);
     };
   }, []);
@@ -1117,10 +1360,31 @@ export default function App() {
   };
 
   const handleUpdateNilai = (updatedRec: RekapNilaiTotal) => {
-    const updated = rekapNilai.map((rec) => (rec.siswaNisn === updatedRec.siswaNisn ? updatedRec : rec));
+    const exists = rekapNilai.some((rec) => rec.siswaNisn === updatedRec.siswaNisn);
+    const updated = exists
+      ? rekapNilai.map((rec) => (rec.siswaNisn === updatedRec.siswaNisn ? updatedRec : rec))
+      : [...rekapNilai, updatedRec];
     setRekapNilai(updated);
     DataService.saveRekapNilai(updated);
     autoSyncRekapNilaiToSupabase(updated).catch(() => {});
+  };
+
+  const handleBulkUpdateNilai = (importedRecords: RekapNilaiTotal[]) => {
+    if (!importedRecords || importedRecords.length === 0) return;
+    const recordMap = new Map<string, RekapNilaiTotal>();
+    rekapNilai.forEach((r) => {
+      if (r.siswaNisn) recordMap.set(r.siswaNisn.trim(), r);
+    });
+    importedRecords.forEach((imp) => {
+      const key = (imp.siswaNisn || "").trim();
+      if (key) {
+        recordMap.set(key, { ...imp, siswaNisn: key });
+      }
+    });
+    const merged = Array.from(recordMap.values());
+    setRekapNilai(merged);
+    DataService.saveRekapNilai(merged);
+    autoSyncRekapNilaiToSupabase(merged).catch(() => {});
   };
 
   const handleDeleteNilai = (nisn: string) => {
@@ -1697,11 +1961,17 @@ export default function App() {
   };
 
   if (isCbtSmartMode) {
-    return <CbtApp onBackToPailms={closeCbtSmart} />;
+    return (
+      <>
+        <OfflineIndicator />
+        <CbtApp onBackToPailms={closeCbtSmart} />
+      </>
+    );
   }
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
+      <OfflineIndicator />
       {/* GLOBAL BANNER HEADER & RUNNING TEXT MOTTO (Hanya tampil setelah login) */}
       {role !== "GUEST" && (
         <div className="sticky top-0 z-30 print:hidden">
@@ -1737,6 +2007,7 @@ export default function App() {
 
             {/* Global Toolbar */}
             <div className="flex items-center gap-1.5 sm:gap-3">
+              <PWAInstallButton variant="header" />
               <NotificationBell
                 role={role}
                 currentUserId={role === "GURU" ? guruData.nip : (activeSiswaObj?.nisn || "")}
@@ -1837,7 +2108,8 @@ export default function App() {
             </div>
 
             {/* Drawer Footer with Logout and Credit */}
-            <div className="p-4 border-t border-slate-800 bg-slate-950/90 space-y-3">
+            <div className="p-4 border-t border-slate-800 bg-slate-950/90 space-y-2.5">
+              <PWAInstallButton variant="sidebar" />
               <button
                 onClick={() => {
                   setIsMobileMenuOpen(false);
@@ -1877,8 +2149,9 @@ export default function App() {
               {renderNavItems(false)}
             </div>
 
-            {/* Desktop Sidebar Logout Button */}
-            <div className="p-4 border-t border-slate-800">
+            {/* Desktop Sidebar Logout & PWA Install Button */}
+            <div className="p-4 border-t border-slate-800 space-y-2.5">
+              <PWAInstallButton variant="sidebar" />
               <button
                 type="button"
                 onClick={handleLogOut}
@@ -1944,6 +2217,7 @@ export default function App() {
                     onUpdateClasses={handleUpdateClasses}
                     students={students}
                     onUpdateStudents={handleUpdateStudents}
+                    onEditStudent={handleSaveStudentEdit}
                     onAddStudent={handleAddStudent}
                     onBulkAddStudents={handleBulkAddStudents}
                     onToggleStudentStatus={handleToggleStudentStatus}
@@ -2041,6 +2315,7 @@ export default function App() {
                   <RekapNilai
                     rekapNilai={rekapNilai}
                     onUpdateNilai={handleUpdateNilai}
+                    onBulkUpdateNilai={handleBulkUpdateNilai}
                     onDeleteNilai={handleDeleteNilai}
                     students={students}
                     classes={classes}
@@ -2061,6 +2336,7 @@ export default function App() {
                     students={students}
                     classes={classes}
                     onUpdateStudents={handleUpdateStudents}
+                    onEditStudent={handleSaveStudentEdit}
                     onDeleteStudent={handleDeleteStudent}
                     sekolah={sekolah}
                   />

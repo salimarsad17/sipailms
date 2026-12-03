@@ -100,8 +100,13 @@ export default function CbtApp({ onBackToPailms }: CbtAppProps) {
   }, [darkMode]);
 
   const checkSchema = useCallback(async () => {
-    const diag = await cbtSupabaseService.diagnoseSchema();
-    setSchemaStatus(diag);
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    try {
+      const diag = await cbtSupabaseService.diagnoseSchema();
+      setSchemaStatus(diag);
+    } catch {
+      // ignore offline schema probe failure
+    }
   }, []);
 
   const loadAllData = useCallback(async (role?: string) => {
@@ -145,6 +150,12 @@ export default function CbtApp({ onBackToPailms }: CbtAppProps) {
   const refreshSession = useCallback(async () => {
     setAuthLoading(true);
     try {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        setSessionUserId(null);
+        setProfile(null);
+        setStudentSelf(null);
+        return;
+      }
       await checkSchema();
       const sess = await cbtSupabaseService.getCurrentSessionProfile();
       if (!sess) {
@@ -157,6 +168,10 @@ export default function CbtApp({ onBackToPailms }: CbtAppProps) {
         setStudentSelf(sess.student);
         await loadAllData(sess.profile?.role);
       }
+    } catch {
+      setSessionUserId(null);
+      setProfile(null);
+      setStudentSelf(null);
     } finally {
       setAuthLoading(false);
     }

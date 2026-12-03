@@ -40,6 +40,7 @@ import { Siswa, TugasLms, PengumpulanTugas, BabPelajaran, RekapNilaiTotal } from
 import SoalLKPDGuru from "./SoalLKPDGuru";
 import { DataService } from "../../data/initialData";
 import MediaFileViewerModal, { MediaViewerData, getEmbedInfo } from "../common/MediaFileViewerModal";
+import { useOnlineStatus } from "../../hooks/useOnlineStatus";
 
 interface LmsClassroomProps {
   siswa: Siswa;
@@ -62,6 +63,7 @@ export default function LmsClassroom({
   onUpdateRekapNilai,
   onUpdateBabPelajaran
 }: LmsClassroomProps) {
+  const { isOnline } = useOnlineStatus();
   const studentGrade = siswa.kelasId.split("-")[0] || "VII";
   const filteredBabPelajaran = babPelajaran.filter((b) => {
     if (!b.kelasId) return true; // fallback
@@ -960,14 +962,24 @@ export default function LmsClassroom({
 
                 {/* Video / Iframe Stream */}
                 <div className="relative aspect-video bg-black flex items-center justify-center">
-                  <iframe
-                    src={embedInfo.embedUrl}
-                    className="w-full h-full"
-                    title={currentBabData.video.judul}
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                    referrerPolicy="strict-origin-when-cross-origin"
-                    allowFullScreen
-                  ></iframe>
+                  {!isOnline && embedInfo.type !== "direct" ? (
+                    <div className="w-full h-full bg-slate-900 flex flex-col items-center justify-center p-6 text-center text-white space-y-2.5">
+                      <Video className="w-10 h-10 text-amber-400" />
+                      <h4 className="text-sm font-black text-amber-300">Mode Offline — Video Streaming</h4>
+                      <p className="text-xs text-slate-300 max-w-md leading-relaxed">
+                        Pemutaran video daring membutuhkan koneksi internet. Anda tetap dapat mempelajari rangkuman materi BAB, mengerjakan Kuis Interaktif, dan mengisi LKPD secara offline.
+                      </p>
+                    </div>
+                  ) : (
+                    <iframe
+                      src={embedInfo.embedUrl}
+                      className="w-full h-full"
+                      title={currentBabData.video.judul}
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                      referrerPolicy="strict-origin-when-cross-origin"
+                      allowFullScreen
+                    ></iframe>
+                  )}
                 </div>
 
                 {/* Video Control Bar below video */}

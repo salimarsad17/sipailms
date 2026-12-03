@@ -60,8 +60,11 @@ export class BahanAjarAiGeneratorEngine {
     notify("Membuat materi pembelajaran...", 25);
     await new Promise((r) => setTimeout(r, 450));
 
-    // Try server endpoint first
+    // Try server endpoint first when online
     try {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        throw new Error("Offline mode: using built-in curriculum engine.");
+      }
       const res = await fetch("/api/gemini/generate-bahan-ajar-ai", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

@@ -7,6 +7,10 @@ export async function safeFetchJson<T = any>(
   input: RequestInfo | URL,
   init?: RequestInit & { timeoutMs?: number }
 ): Promise<{ ok: boolean; status: number; data: T }> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    throw new Error("Sedang dalam mode offline. Fitur ini membutuhkan koneksi internet atau akan menggunakan data lokal.");
+  }
+
   const { timeoutMs = 90000, ...fetchInit } = init || {};
   const controller = new AbortController();
   const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);

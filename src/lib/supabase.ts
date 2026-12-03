@@ -49,6 +49,13 @@ export async function checkSupabaseConnection(): Promise<{
   tablesFound?: string[];
   latencyMs?: number;
 }> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return {
+      connected: false,
+      message: "Mode Offline — Menggunakan penyimpanan lokal perangkat",
+      latencyMs: 0
+    };
+  }
   const startTime = DateTrans.now();
   try {
     const res = await fetch(`${SUPABASE_URL}/auth/v1/settings`, {

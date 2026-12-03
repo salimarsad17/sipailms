@@ -301,6 +301,9 @@ export default function JurnalGuruSiswa({
     const topicToSend = aiTopicInput.trim() || newJurnal.materiPokok.trim();
 
     try {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        throw new Error("Mode Offline");
+      }
       const response = await fetch("/api/gemini/generate-jurnal", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -368,6 +371,9 @@ export default function JurnalGuruSiswa({
     const sekolah = DataService.getSekolah();
 
     try {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        throw new Error("Mode Offline");
+      }
       const response = await fetch("/api/gemini/generate-jurnal", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -383,6 +389,9 @@ export default function JurnalGuruSiswa({
           namaSekolah: sekolah.namaSekolah
         })
       });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
       const resJson = await response.json();
       if (resJson.success && resJson.data) {
         const enriched = [

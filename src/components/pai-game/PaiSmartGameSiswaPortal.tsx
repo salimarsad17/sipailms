@@ -30,6 +30,7 @@ import {
 import { PAI_GAME_ASSETS, getPaiGameCardImage } from "./paiGameAssets";
 import PaiGameArena from "./PaiGameArena";
 import { safeFetchJson } from "../../utils/safeFetchJson";
+import { PaiGameOfflineStore } from "../../services/paiGameOfflineStore";
 
 interface PaiSmartGameSiswaPortalProps {
   siswa: Siswa;
@@ -83,6 +84,14 @@ export default function PaiSmartGameSiswaPortal({
   const loadData = async () => {
     setLoading(true);
     try {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        setAvailableGames(PaiGameOfflineStore.getGames("siswa", siswa.kelasId));
+        const offlineRes = PaiGameOfflineStore.getResults(siswa.nisn);
+        setMyScores(offlineRes.scores);
+        setLeaderboard(offlineRes.leaderboard);
+        return;
+      }
+
       const [gamesRes, resultsRes] = await Promise.all([
         safeFetchJson<{ success: boolean; games: PaiGameRecord[] }>(
           `/api/pai-game/games?role=siswa&kelas=${encodeURIComponent(siswa.kelasId)}`
@@ -92,14 +101,24 @@ export default function PaiSmartGameSiswaPortal({
         )
       ]);
       if (gamesRes.data?.success && Array.isArray(gamesRes.data.games)) {
-        setAvailableGames(gamesRes.data.games);
+        const offlineMatched = PaiGameOfflineStore.getGames("siswa", siswa.kelasId).filter(
+          (og) => og.id.startsWith("paigame-offline-") && !gamesRes.data.games.some((sg) => sg.id === og.id)
+        );
+        setAvailableGames([...offlineMatched, ...gamesRes.data.games]);
       }
       if (resultsRes.data?.success) {
-        setMyScores(Array.isArray(resultsRes.data.scores) ? resultsRes.data.scores : []);
-        setLeaderboard(Array.isArray(resultsRes.data.leaderboard) ? resultsRes.data.leaderboard : []);
+        const srvScores = Array.isArray(resultsRes.data.scores) ? resultsRes.data.scores : [];
+        PaiGameOfflineStore.syncScoresFromServer(srvScores);
+        const merged = PaiGameOfflineStore.getResults(siswa.nisn);
+        setMyScores(merged.scores);
+        setLeaderboard(merged.leaderboard);
       }
     } catch (err) {
-      console.error("Failed loading siswa PAI Smart Game portal:", err);
+      console.warn("Loading siswa PAI Smart Game portal from offline cache:", err);
+      setAvailableGames(PaiGameOfflineStore.getGames("siswa", siswa.kelasId));
+      const offlineRes = PaiGameOfflineStore.getResults(siswa.nisn);
+      setMyScores(offlineRes.scores);
+      setLeaderboard(offlineRes.leaderboard);
     } finally {
       setLoading(false);
     }
@@ -107,19 +126,40 @@ export default function PaiSmartGameSiswaPortal({
 
   useEffect(() => {
     loadData();
+    const handleOnline = () => loadData();
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
   }, [siswa.kelasId, siswa.nisn]);
 
   const handleLaunchGame = async (gameId: string, mode?: PaiGameType) => {
     setLaunchingId(gameId);
     try {
-      const { data } = await safeFetchJson<{ success: boolean; game?: PaiGameRecord }>(
-        `/api/pai-game/play/${encodeURIComponent(gameId)}`
-      );
-      if (data?.success && data.game) {
-        const g = data.game;
+      const localGame =
+        PaiGameOfflineStore.getGameById(gameId) || availableGames.find((g) => g.id === gameId);
+
+      if (typeof navigator !== "undefined" && navigator.onLine !== false) {
+        try {
+          const { data } = await safeFetchJson<{ success: boolean; game?: PaiGameRecord }>(
+            `/api/pai-game/play/${encodeURIComponent(gameId)}`
+          );
+          if (data?.success && data.game) {
+            const g = data.game;
+            PaiGameOfflineStore.saveGame(g);
+            setPlayingSession({
+              game: g,
+              mode: mode && g.availableModes.includes(mode) ? mode : g.availableModes[0]
+            });
+            return;
+          }
+        } catch {
+          // fallback to localGame below
+        }
+      }
+
+      if (localGame) {
         setPlayingSession({
-          game: g,
-          mode: mode && g.availableModes.includes(mode) ? mode : g.availableModes[0]
+          game: localGame,
+          mode: mode && localGame.availableModes.includes(mode) ? mode : localGame.availableModes[0]
         });
       }
     } finally {

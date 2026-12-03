@@ -63,6 +63,7 @@ interface MediaFileViewerModalProps {
 
 import { getEmbedInfo as parseVideoEmbed } from "../../utils/videoEmbed";
 import { isIndexedDbVideoUrl, resolveVideoBlobUrl } from "../../services/videoBlobStorage";
+import { useOnlineStatus } from "../../hooks/useOnlineStatus";
 
 // Helper to parse YouTube, Google Drive, Vimeo, or direct video URLs
 export const getEmbedInfo = (url: string | undefined) => {
@@ -136,6 +137,7 @@ export default function MediaFileViewerModal({
   data
 }: MediaFileViewerModalProps) {
   const mediaType = detectMediaType(data);
+  const { isOnline } = useOnlineStatus();
 
   // Audio Player states
   const [isPlaying, setIsPlaying] = useState(false);
@@ -710,7 +712,29 @@ export default function MediaFileViewerModal({
               {/* VIDEO SCREEN VIEWPORT */}
               <div className="relative aspect-video bg-black flex items-center justify-center overflow-hidden">
                 {embedInfo && embedInfo.type === "youtube" && embedInfo.embedUrl ? (
-                  isIframeVideoMounted ? (
+                  !isOnline ? (
+                    <div className="w-full h-full bg-gradient-to-br from-slate-900 to-slate-950 flex flex-col items-center justify-center text-white p-6 text-center space-y-3">
+                      <div className="w-14 h-14 rounded-full bg-amber-500/20 text-amber-400 border border-amber-400/40 flex items-center justify-center">
+                        <VideoIcon className="w-7 h-7" />
+                      </div>
+                      <div className="space-y-1 max-w-md">
+                        <h4 className="text-sm sm:text-base font-bold text-amber-300">
+                          Mode Offline — Video Streaming YouTube
+                        </h4>
+                        <p className="text-xs text-slate-300 leading-relaxed">
+                          Video streaming dari YouTube memerlukan koneksi internet. Anda tetap dapat mengunduh ringkasan berkas atau memutar video lokal (.mp4) dan materi teks yang tersimpan di perangkat.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleDownload}
+                        className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-black transition flex items-center gap-2 cursor-pointer"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>Unduh Ringkasan Materi</span>
+                      </button>
+                    </div>
+                  ) : isIframeVideoMounted ? (
                     <iframe
                       ref={iframeRef}
                       src={embedInfo.embedUrl}
@@ -744,7 +768,19 @@ export default function MediaFileViewerModal({
                     </div>
                   )
                 ) : embedInfo && (embedInfo.type === "googledrive" || embedInfo.type === "vimeo") && embedInfo.embedUrl ? (
-                  isIframeVideoMounted ? (
+                  !isOnline ? (
+                    <div className="w-full h-full bg-slate-900 flex flex-col items-center justify-center text-white p-6 text-center space-y-3">
+                      <div className="w-14 h-14 rounded-full bg-amber-500/20 text-amber-400 border border-amber-400/40 flex items-center justify-center">
+                        <VideoIcon className="w-7 h-7" />
+                      </div>
+                      <div className="space-y-1 max-w-md">
+                        <h4 className="text-sm font-bold text-amber-300">Mode Offline — Video Daring</h4>
+                        <p className="text-xs text-slate-300 leading-relaxed">
+                          Pemutaran video {embedInfo.type === "googledrive" ? "Google Drive" : "Vimeo"} memerlukan koneksi internet. Silakan hubungkan kembali internet atau unduh ringkasan berkas.
+                        </p>
+                      </div>
+                    </div>
+                  ) : isIframeVideoMounted ? (
                     <iframe
                       src={embedInfo.embedUrl}
                       className="w-full h-full"

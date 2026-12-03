@@ -75,6 +75,7 @@ import {
   printPerangkatDocument,
   base64ToArrayBuffer
 } from "../../lib/fileStorage";
+import { useOnlineStatus } from "../../hooks/useOnlineStatus";
 
 // Dynamic educational content and subtitles for simulated video playback based on title and timeline progress
 const getVideoContent = (videoTitle: string, progress: number) => {
@@ -585,6 +586,7 @@ export default function PerangkatAjarView({
   onNavigateToBahanAjarAi,
   onNavigateToTugasLms
 }: PerangkatAjarProps) {
+  const { isOnline } = useOnlineStatus();
   // Navigation & View mode states
   const [activeKelas, setActiveKelas] = useState<string>("VII");
   const [viewMode, setViewMode] = useState<"folder" | "prota" | "promes" | "grid">("folder");
@@ -2489,6 +2491,23 @@ export default function PerangkatAjarView({
                           onPause={() => setVideoPlaying(false)}
                           className="w-full h-full object-contain"
                         />
+                      ) : !isOnline ? (
+                        <div className="w-full h-full bg-slate-900 flex flex-col items-center justify-center p-6 text-center text-white space-y-3 z-20">
+                          <Video className="w-10 h-10 text-amber-400" />
+                          <div className="space-y-1 max-w-md">
+                            <h4 className="text-sm font-black text-amber-300">Mode Offline — Video Streaming</h4>
+                            <p className="text-xs text-slate-300 leading-relaxed">
+                              Pemutaran video daring memerlukan koneksi internet. Gunakan Modul Slide interaktif di bawah ini untuk tetap mempresentasikan materi secara offline.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setPlayerMode("slide")}
+                            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition cursor-pointer"
+                          >
+                            Putar Mode Slide Offline
+                          </button>
+                        </div>
                       ) : (
                         <iframe
                           src={embedInfo.embedUrl}
@@ -3491,12 +3510,22 @@ export default function PerangkatAjarView({
                 <div className="space-y-4">
                   <div className="aspect-video bg-black rounded-2xl overflow-hidden shadow-2xl border border-slate-800 relative flex items-center justify-center">
                     {previewDocument.downloadUrl && previewDocument.downloadUrl.includes("youtube.com") ? (
-                      <iframe
-                        src={previewDocument.downloadUrl.replace("watch?v=", "embed/")}
-                        className="w-full h-full border-0"
-                        allowFullScreen
-                        title={previewDocument.judul}
-                      />
+                      !isOnline ? (
+                        <div className="text-center p-8 space-y-3">
+                          <Video className="w-12 h-12 text-amber-400 mx-auto" />
+                          <h3 className="text-base font-bold text-amber-300">Mode Offline — {previewDocument.judul}</h3>
+                          <p className="text-xs text-slate-300 max-w-md mx-auto leading-relaxed">
+                            Video streaming YouTube membutuhkan koneksi internet. Modul ajar dokumen, LKPD, dan rangkuman materi tetap dapat dibuka dan dicetak offline.
+                          </p>
+                        </div>
+                      ) : (
+                        <iframe
+                          src={previewDocument.downloadUrl.replace("watch?v=", "embed/")}
+                          className="w-full h-full border-0"
+                          allowFullScreen
+                          title={previewDocument.judul}
+                        />
+                      )
                     ) : (
                       <div className="text-center p-8 space-y-3">
                         <Video className="w-12 h-12 text-rose-500 mx-auto animate-pulse" />
@@ -3587,8 +3616,8 @@ export default function PerangkatAjarView({
                   ) : (previewDocument.fileData && previewDocument.fileData.startsWith("data:application/pdf")) ||
                     (previewDocument.downloadUrl &&
                       (previewDocument.downloadUrl.startsWith("blob:") ||
-                        previewDocument.downloadUrl.startsWith("http") ||
-                        previewDocument.downloadUrl.startsWith("data:")) &&
+                        previewDocument.downloadUrl.startsWith("data:") ||
+                        (previewDocument.downloadUrl.startsWith("http") && isOnline)) &&
                       previewDocument.downloadUrl !== "#") ? (
                     <iframe
                       src={previewDocument.fileData || previewDocument.downloadUrl}

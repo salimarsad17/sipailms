@@ -38,6 +38,7 @@ import {
 } from "../../types/paiGame";
 import { PAI_GAME_ASSETS } from "./paiGameAssets";
 import { safeFetchJson } from "../../utils/safeFetchJson";
+import { PaiGameOfflineStore } from "../../services/paiGameOfflineStore";
 
 interface PaiGameArenaProps {
   game: PaiGameRecord;
@@ -150,32 +151,55 @@ export default function PaiGameArena({
   const submitGameAnswers = async (answersPayload: unknown) => {
     setIsSubmitting(true);
     setSubmitError(null);
+    const spent = Math.max(1, elapsedSeconds);
     try {
-      const { data } = await safeFetchJson<{
-        success: boolean;
-        result?: PaiGameScoreRecord;
-        cumulativePoints?: number;
-        error?: string;
-      }>("/api/pai-game/submit", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          gameId: game.id,
-          gameMode: activeMode,
-          studentIdentifier: playerIdentifier,
-          studentName: playerName,
-          className: playerClass,
-          answers: answersPayload,
-          timeSpentSeconds: Math.max(1, elapsedSeconds),
-          previewGame: isPreview ? game : undefined
-        })
-      });
-      if (!data?.success || !data.result) {
-        throw new Error(data?.error || "Gagal memvalidasi hasil permainan.");
+      if (typeof navigator !== "undefined" && navigator.onLine !== false) {
+        const { data } = await safeFetchJson<{
+          success: boolean;
+          result?: PaiGameScoreRecord;
+          cumulativePoints?: number;
+          error?: string;
+        }>("/api/pai-game/submit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            gameId: game.id,
+            gameMode: activeMode,
+            studentIdentifier: playerIdentifier,
+            studentName: playerName,
+            className: playerClass,
+            answers: answersPayload,
+            timeSpentSeconds: spent,
+            previewGame: isPreview ? game : undefined
+          })
+        });
+        if (data?.success && data.result) {
+          setScoreResult(data.result);
+          if (onScoreSaved) {
+            onScoreSaved(data.result, data.cumulativePoints ?? data.result.totalPoints);
+          }
+          return;
+        }
       }
-      setScoreResult(data.result);
+    } catch (err) {
+      console.warn("Falling back to offline PAI Game scoring:", err);
+    }
+
+    try {
+      const localGame = PaiGameOfflineStore.getGameById(game.id) || game;
+      const offlineScored = PaiGameOfflineStore.submitScore({
+        game: localGame,
+        gameMode: activeMode,
+        studentIdentifier: playerIdentifier,
+        studentName: playerName,
+        className: playerClass,
+        answers: answersPayload,
+        timeSpentSeconds: spent,
+        isPreview
+      });
+      setScoreResult(offlineScored.result);
       if (onScoreSaved) {
-        onScoreSaved(data.result, data.cumulativePoints ?? data.result.totalPoints);
+        onScoreSaved(offlineScored.result, offlineScored.cumulativePoints);
       }
     } catch (err: any) {
       setSubmitError(err?.message || "Terjadi kesalahan saat menyimpan hasil permainan.");
@@ -199,42 +223,47 @@ export default function PaiGameArena({
       };
     }
 
-    try {
-      const { data } = await safeFetchJson<{
-        success: boolean;
-        isCorrect?: boolean;
-        kunciIndex?: number;
-        explanation?: string;
-      }>("/api/pai-game/check-step", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          gameId: game.id,
-          gameMode: activeMode,
-          questionId,
-          pickedIndex,
-          previewGame: isPreview ? game : undefined
-        })
-      });
-      if (data?.success) {
-        return {
-          pickedIndex,
-          isCorrect: Boolean(data.isCorrect),
-          kunciIndex: Number(data.kunciIndex ?? 0),
-          explanation: String(data.explanation || "")
-        };
+    if (typeof navigator !== "undefined" && navigator.onLine !== false) {
+      try {
+        const { data } = await safeFetchJson<{
+          success: boolean;
+          isCorrect?: boolean;
+          kunciIndex?: number;
+          explanation?: string;
+        }>("/api/pai-game/check-step", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            gameId: game.id,
+            gameMode: activeMode,
+            questionId,
+            pickedIndex,
+            previewGame: isPreview ? game : undefined
+          })
+        });
+        if (data?.success) {
+          return {
+            pickedIndex,
+            isCorrect: Boolean(data.isCorrect),
+            kunciIndex: Number(data.kunciIndex ?? 0),
+            explanation: String(data.explanation || "")
+          };
+        }
+      } catch {
+        // Fallback to local offline check below
       }
-    } catch {
-      // Fallback if offline
     }
 
-    const fallbackKunci = localKunci ?? 0;
-    return {
-      pickedIndex,
-      isCorrect: pickedIndex === fallbackKunci,
-      kunciIndex: fallbackKunci,
-      explanation: localExplanation || "Jawaban tercatat. Pembahasan lengkap tersedia di hasil akhir."
-    };
+    const storedGame = PaiGameOfflineStore.getGameById(game.id) || game;
+    if (localKunci !== undefined) {
+      return {
+        pickedIndex,
+        isCorrect: pickedIndex === localKunci,
+        kunciIndex: localKunci,
+        explanation: localExplanation || "Pembahasan tersedia pada ringkasan hasil akhir."
+      };
+    }
+    return PaiGameOfflineStore.checkSingleStep(storedGame, activeMode, questionId, pickedIndex);
   };
 
   const remainingSeconds = Math.max(0, totalAllowedSeconds - elapsedSeconds);

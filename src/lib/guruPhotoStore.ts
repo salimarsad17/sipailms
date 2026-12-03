@@ -19,15 +19,17 @@ export async function saveCustomGuruPhoto(dataUrl: string): Promise<boolean> {
     localStorage.setItem(STORAGE_KEY, dataUrl);
     window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: dataUrl }));
 
-    // Also persist to server public folder so static links work
-    try {
-      await fetch("/api/upload-guru-foto", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ imageBase64: dataUrl })
-      });
-    } catch (e) {
-      console.warn("Could not persist photo to backend server:", e);
+    // Also persist to server public folder when online
+    if (typeof navigator === "undefined" || navigator.onLine !== false) {
+      try {
+        await fetch("/api/upload-guru-foto", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ imageBase64: dataUrl })
+        });
+      } catch (e) {
+        console.warn("Could not persist photo to backend server:", e);
+      }
     }
 
     return true;

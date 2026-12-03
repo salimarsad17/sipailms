@@ -32,6 +32,7 @@ import {
   SurahDetailKemenag
 } from "../../data/quran114List";
 import { LIST_SURAH_PILIHAN } from "../../data/masterkuData";
+import { useOnlineStatus } from "../../hooks/useOnlineStatus";
 
 interface QuranKemenag114Props {
   initialSurahNomor?: number;
@@ -61,7 +62,9 @@ export const QuranKemenag114: React.FC<QuranKemenag114Props> = ({
   // Audio Playback
   const [playingAyatNomor, setPlayingAyatNomor] = useState<number | null>(null);
   const [isPlayingFullSurah, setIsPlayingFullSurah] = useState<boolean>(false);
+  const [audioOfflineMsg, setAudioOfflineMsg] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const { isOnline } = useOnlineStatus();
 
   // Copy Feedback
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -89,6 +92,12 @@ export const QuranKemenag114: React.FC<QuranKemenag114Props> = ({
   // Play audio for specific ayah or full surah
   const handleToggleAudio = (audioUrl: string, ayatNomor: number | "full") => {
     if (!audioUrl) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false && audioUrl.startsWith("http")) {
+      stopAudio();
+      setAudioOfflineMsg("Mode Offline: Pemutaran audio murottal online membutuhkan koneksi internet.");
+      setTimeout(() => setAudioOfflineMsg(null), 4000);
+      return;
+    }
 
     if (ayatNomor === "full") {
       if (isPlayingFullSurah) {
@@ -162,7 +171,25 @@ export const QuranKemenag114: React.FC<QuranKemenag114Props> = ({
       // ignore localStorage error
     }
 
-    // 3. Otherwise fetch from API
+    // 3. Jika offline, langsung gunakan fallback offline bawaan agar tidak menunggu jaringan
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      const fallback = getOfflineFallback(selectedSurahNomor);
+      if (fallback) {
+        surahCache.current.set(selectedSurahNomor, fallback);
+        setCurrentSurahData(fallback);
+        setIsLoading(false);
+        setLoadError(null);
+      } else {
+        setCurrentSurahData(null);
+        setIsLoading(false);
+        setLoadError(
+          "Mode Offline: Surat ini belum tersimpan di cache perangkat. Surat yang pernah dibuka serta surat pilihan / Juz 'Amma bawaan tetap tersedia offline."
+        );
+      }
+      return;
+    }
+
+    // 4. Otherwise fetch from API
     setIsLoading(true);
     setLoadError(null);
 
@@ -303,6 +330,15 @@ export const QuranKemenag114: React.FC<QuranKemenag114Props> = ({
 
   return (
     <div className="space-y-5">
+      {(!isOnline || audioOfflineMsg) && (
+        <div className="bg-amber-50 border border-amber-200 text-amber-900 px-4 py-2.5 rounded-2xl text-xs font-semibold flex items-center gap-2 shadow-2xs">
+          <VolumeX className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>
+            {audioOfflineMsg ||
+              "Mode Offline: Surat yang sudah pernah dibuka & surat pilihan/Juz 'Amma bawaan dapat dibaca tanpa internet. Audio murottal streaming aktif kembali saat online."}
+          </span>
+        </div>
+      )}
       {/* ========================================================================= */}
       {/* 1. SELEKTOR UTAMA 114 SURAT (DROPDOWN, FILTER, & PENCARIAN) */}
       {/* ========================================================================= */}

@@ -35,11 +35,64 @@ import { Siswa, Guru, Kelas, RekapPertemuanMurid, FotoKegiatan, DataSekolah } fr
 import { DataService } from "../../data/initialData";
 import { LOGO_WAY_KANAN } from "../../assets/logoWayKananBase64";
 
+const buildOfflineSampleSvg = (title: string, subtitle: string, bgTop: string, bgBottom: string, accent: string) =>
+  `data:image/svg+xml;utf8,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500" viewBox="0 0 800 500">
+      <defs>
+        <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="${bgTop}"/>
+          <stop offset="100%" stop-color="${bgBottom}"/>
+        </linearGradient>
+      </defs>
+      <rect width="800" height="500" fill="url(#g)"/>
+      <circle cx="670" cy="110" r="90" fill="${accent}" opacity="0.16"/>
+      <circle cx="130" cy="410" r="110" fill="${accent}" opacity="0.12"/>
+      <rect x="70" y="95" width="660" height="310" rx="28" fill="#ffffff" fill-opacity="0.1" stroke="#ffffff" stroke-opacity="0.25" stroke-width="2"/>
+      <path d="M400 140c-36 0-65 29-65 65s29 65 65 65 65-29 65-65-29-65-65-65zm0 155c-60 0-110 34-110 75v15h220v-15c0-41-50-75-110-75z" fill="${accent}" opacity="0.88"/>
+      <text x="400" y="340" font-family="system-ui, -apple-system, sans-serif" font-size="26" font-weight="800" fill="#ffffff" text-anchor="middle">${title}</text>
+      <text x="400" y="376" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="600" fill="#e2e8f0" text-anchor="middle">${subtitle}</text>
+    </svg>`
+  )}`;
+
+const SAMPLE_FOTO_PEMBIASAAN = buildOfflineSampleSvg(
+  "Pembiasaan Sholat Dhuha & Tadarus",
+  "Dokumentasi Pendampingan Siswa • UPT SMPN 2 Rebang Tangkas",
+  "#064e3b",
+  "#0f172a",
+  "#34d399"
+);
+
+const SAMPLE_FOTO_HOME_VISIT = buildOfflineSampleSvg(
+  "Kunjungan Rumah (Home Visit)",
+  "Silaturahmi & Bimbingan Konseling Wali Murid",
+  "#1e3a8a",
+  "#0f172a",
+  "#60a5fa"
+);
+
+const SAMPLE_FOTO_PARENTING = buildOfflineSampleSvg(
+  "Rapat Parenting Wali Murid",
+  "Sinergi Sekolah & Orang Tua Siswa PAI",
+  "#78350f",
+  "#1e293b",
+  "#fbbf24"
+);
+
+const normalizeOfflineFotoUrl = (url?: string): string => {
+  if (!url) return "";
+  if (url.includes("1542810634-71277d95dcbb")) return SAMPLE_FOTO_PEMBIASAAN;
+  if (url.includes("1577896851231-70ef18881754")) return SAMPLE_FOTO_HOME_VISIT;
+  if (url.includes("1524178232363-1fb2b075b655")) return SAMPLE_FOTO_PARENTING;
+  if (url.includes("images.unsplash.com")) return SAMPLE_FOTO_PEMBIASAAN;
+  return url;
+};
+
 interface PendampinganMuridProps {
   guru: Guru;
   students: Siswa[];
   classes: Kelas[];
   onUpdateStudents?: (updatedStudents: Siswa[]) => void;
+  onEditStudent?: (oldNisn: string, updatedStudent: Siswa) => void;
   onDeleteStudent?: (targetNisn: string) => void;
   sekolah?: DataSekolah;
 }
@@ -49,6 +102,7 @@ export default function PendampinganMurid({
   students,
   classes,
   onUpdateStudents,
+  onEditStudent,
   onDeleteStudent,
   sekolah
 }: PendampinganMuridProps) {
@@ -69,10 +123,15 @@ export default function PendampinganMurid({
     return DataService.getPertemuanMurid();
   });
 
-  // Editing state for updating student contact & notes (Table 1)
+  // Editing state for updating student identity, contact & notes (Table 1)
   const [editingStudent, setEditingStudent] = useState<Siswa | null>(null);
+  const [editingOriginalNisn, setEditingOriginalNisn] = useState<string>("");
+  const [editNisn, setEditNisn] = useState<string>("");
+  const [editNama, setEditNama] = useState<string>("");
+  const [editKelasId, setEditKelasId] = useState<string>("");
   const [editKontak, setEditKontak] = useState<string>("");
   const [editCatatan, setEditCatatan] = useState<string>("");
+  const [editStudentError, setEditStudentError] = useState<string | null>(null);
 
   // Modal state for Adding New Student (Table 1)
   const [isAddStudentModalOpen, setIsAddStudentModalOpen] = useState<boolean>(false);
@@ -108,7 +167,7 @@ export default function PendampinganMurid({
       kelasId: guru.waliKelasDi || "4A",
       kategori: "Kegiatan Pembiasaan",
       deskripsi: "Siswa binaan kelas melaksanakan sholat dhuha berjamaah dan tadarus Surat Yasin dibimbing langsung oleh Guru Wali.",
-      fotoUrl: "https://images.unsplash.com/photo-1542810634-71277d95dcbb?auto=format&fit=crop&w=800&q=80"
+      fotoUrl: SAMPLE_FOTO_PEMBIASAAN
     },
     {
       id: "foto_2",
@@ -117,7 +176,7 @@ export default function PendampinganMurid({
       kelasId: guru.waliKelasDi || "4A",
       kategori: "Home Visit",
       deskripsi: "Guru Wali melakukan kunjungan rumah ke kediaman ananda Muhammad Farhan untuk bimbingan konseling dan sinergi belajar di rumah.",
-      fotoUrl: "https://images.unsplash.com/photo-1577896851231-70ef18881754?auto=format&fit=crop&w=800&q=80"
+      fotoUrl: SAMPLE_FOTO_HOME_VISIT
     },
     {
       id: "foto_3",
@@ -126,7 +185,7 @@ export default function PendampinganMurid({
       kelasId: guru.waliKelasDi || "4A",
       kategori: "Pertemuan Orang Tua",
       deskripsi: "Pertemuan berkala orang tua murid binaan kelas untuk sosialisasi program sekolah dan evaluasi kedisiplinan siswa.",
-      fotoUrl: "https://images.unsplash.com/photo-1524178232363-1fb2b075b655?auto=format&fit=crop&w=800&q=80"
+      fotoUrl: SAMPLE_FOTO_PARENTING
     }
   ];
 
@@ -134,7 +193,13 @@ export default function PendampinganMurid({
     const saved = localStorage.getItem("guru_foto_kegiatan_list");
     if (saved) {
       try {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return parsed.map((f: FotoKegiatan) => ({
+            ...f,
+            fotoUrl: normalizeOfflineFotoUrl(f.fotoUrl)
+          }));
+        }
       } catch (e) {
         console.error(e);
       }
@@ -178,7 +243,7 @@ export default function PendampinganMurid({
     setFotoKelasId(selectedClassId !== "ALL" ? selectedClassId : (guru.waliKelasDi || "4A"));
     setFotoKategori("Kegiatan Pembiasaan");
     setFotoDeskripsi("");
-    setFotoUrl("https://images.unsplash.com/photo-1542810634-71277d95dcbb?auto=format&fit=crop&w=800&q=80");
+    setFotoUrl(SAMPLE_FOTO_PEMBIASAAN);
     setIsFotoModalOpen(true);
   };
 
@@ -326,11 +391,16 @@ export default function PendampinganMurid({
     (s) => s.catatanKhusus && s.catatanKhusus.trim().length > 0
   ).length;
 
-  // Handle Edit Student Contact & Notes (Table 1)
+  // Handle Edit Student Identity, Contact & Notes (Table 1)
   const handleOpenEditStudent = (siswa: Siswa) => {
     setEditingStudent(siswa);
+    setEditingOriginalNisn((siswa.nisn || "").trim());
+    setEditNisn((siswa.nisn || "").trim());
+    setEditNama(siswa.nama);
+    setEditKelasId(siswa.kelasId);
     setEditKontak(siswa.kontakOrangTua || "");
     setEditCatatan(siswa.catatanKhusus || "");
+    setEditStudentError(null);
   };
 
   const handleOpenAddStudent = () => {
@@ -403,25 +473,52 @@ export default function PendampinganMurid({
     e.preventDefault();
     if (!editingStudent) return;
 
-    const updated = students.map((s) => {
-      if (s.nisn === editingStudent.nisn) {
-        return {
-          ...s,
-          kontakOrangTua: editKontak.trim(),
-          catatanKhusus: editCatatan.trim()
-        };
-      }
-      return s;
-    });
-
-    if (onUpdateStudents) {
-      onUpdateStudents(updated);
+    const cleanNisn = editNisn.replace(/[^0-9]/g, "").trim();
+    const cleanNama = editNama.trim();
+    if (!cleanNisn) {
+      setEditStudentError("NISN wajib diisi dan hanya boleh berupa angka.");
+      return;
     }
-    DataService.saveSiswa(updated);
+    if (!cleanNama) {
+      setEditStudentError("Nama lengkap murid wajib diisi.");
+      return;
+    }
 
-    setShowToast(`Catatan pendampingan murid "${editingStudent.nama}" berhasil diperbarui.`);
+    const originalNisn = (editingOriginalNisn || editingStudent.nisn || "").trim();
+    const isDuplicate =
+      cleanNisn !== originalNisn &&
+      students.some((s) => (s.nisn || "").trim() === cleanNisn);
+    if (isDuplicate) {
+      setEditStudentError(`NISN "${cleanNisn}" sudah digunakan oleh murid lain.`);
+      return;
+    }
+
+    const updatedStudent: Siswa = {
+      ...editingStudent,
+      nisn: cleanNisn,
+      nama: cleanNama,
+      kelasId: editKelasId || editingStudent.kelasId,
+      kontakOrangTua: editKontak.trim(),
+      catatanKhusus: editCatatan.trim()
+    };
+
+    if (onEditStudent) {
+      onEditStudent(originalNisn, updatedStudent);
+    } else {
+      const updated = students.map((s) =>
+        (s.nisn || "").trim() === originalNisn ? updatedStudent : s
+      );
+      if (onUpdateStudents) {
+        onUpdateStudents(updated);
+      }
+      DataService.saveSiswa(updated);
+    }
+
+    setShowToast(`Data murid "${updatedStudent.nama}" (NISN: ${cleanNisn}) berhasil diperbarui.`);
     setTimeout(() => setShowToast(null), 4000);
     setEditingStudent(null);
+    setEditingOriginalNisn("");
+    setEditStudentError(null);
   };
 
   // Handle Open Modal for New Pertemuan (Table 2)
@@ -857,7 +954,66 @@ export default function PendampinganMurid({
               </div>
             </div>
 
-            <div className="overflow-x-auto max-h-[580px] overflow-y-auto">
+            {/* Mobile Cards for Tabel 1 */}
+            <div className="md:hidden p-3 space-y-2.5 max-h-[540px] overflow-y-auto">
+              {filteredStudents.length > 0 ? (
+                filteredStudents.map((siswa, index) => (
+                  <div
+                    key={`${siswa.nisn}-${index}`}
+                    className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] font-bold text-slate-400">#{index + 1}</span>
+                          <span className="font-bold text-slate-900 text-xs truncate">{siswa.nama}</span>
+                        </div>
+                        <p className="text-[11px] font-mono font-bold text-emerald-800 mt-0.5">
+                          NISN: {siswa.nisn}
+                        </p>
+                      </div>
+                      <span className="px-2 py-0.5 bg-white border border-slate-200 rounded text-[10px] font-bold text-slate-700 shrink-0">
+                        {siswa.kelasId}
+                      </span>
+                    </div>
+
+                    {siswa.catatanKhusus && siswa.catatanKhusus.trim().length > 0 && (
+                      <div className="p-1.5 bg-amber-50 border border-amber-200/80 rounded-md text-[11px] text-amber-950">
+                        {siswa.catatanKhusus}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70 text-[11px]">
+                      <span className="text-slate-600 truncate">
+                        {siswa.kontakOrangTua ? `WA: ${siswa.kontakOrangTua}` : "Kontak belum diisi"}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          onClick={() => handleOpenEditStudent(siswa)}
+                          className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold rounded-md border border-amber-200 flex items-center gap-1"
+                        >
+                          <Edit className="w-3 h-3" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          onClick={() => handleDeleteStudent(siswa.nisn, siswa.nama)}
+                          className="p-1 text-rose-600 hover:bg-rose-50 rounded border border-rose-200"
+                          title="Hapus Murid"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <div className="py-8 text-center text-slate-400 text-xs font-medium">
+                  Tidak ada data murid.
+                </div>
+              )}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto max-h-[580px] overflow-y-auto">
               <table className="w-full text-left border-collapse">
                 <thead className="sticky top-0 z-10 bg-slate-100 shadow-sm">
                   <tr className="text-slate-700 text-[11px] font-extrabold uppercase tracking-wider border-b border-slate-200">
@@ -962,7 +1118,7 @@ export default function PendampinganMurid({
                               <button
                                 onClick={() => handleOpenEditStudent(siswa)}
                                 className="p-1 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded transition"
-                                title="Edit Kontak & Catatan"
+                                title="Edit NISN, Kontak & Catatan"
                               >
                                 <Edit className="w-3.5 h-3.5" />
                               </button>
@@ -1172,8 +1328,11 @@ export default function PendampinganMurid({
                       <div className="relative h-44 w-full bg-slate-900 overflow-hidden flex items-center justify-center">
                         {foto.fotoUrl ? (
                           <img
-                            src={foto.fotoUrl}
+                            src={normalizeOfflineFotoUrl(foto.fotoUrl)}
                             alt={foto.judul}
+                            onError={(e) => {
+                              e.currentTarget.src = SAMPLE_FOTO_PEMBIASAAN;
+                            }}
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                           />
                         ) : (
@@ -1434,33 +1593,97 @@ export default function PendampinganMurid({
         </div>
       )}
 
-      {/* MODAL 1: EDIT CONTACT & NOTES FOR STUDENT (TABLE 1) */}
+      {/* MODAL 1: EDIT DATA, NISN, CONTACT & NOTES FOR STUDENT (TABLE 1) */}
       {editingStudent && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4 text-left border border-slate-200">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto animate-fadeIn">
+          <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 shadow-2xl space-y-4 text-left border border-slate-200">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <div className="p-2 bg-emerald-100 text-emerald-800 rounded-lg">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="p-2 bg-emerald-100 text-emerald-800 rounded-lg shrink-0">
                   <UserCheck className="w-4 h-4" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h3 className="text-sm font-bold text-slate-900">
-                    Edit Data Pendampingan Murid
+                    Edit Data & NISN Murid
                   </h3>
-                  <p className="text-[11px] text-slate-500 font-medium">
-                    {editingStudent.nama} ({editingStudent.nisn}) — Kelas {editingStudent.kelasId}
+                  <p className="text-[11px] text-slate-500 font-medium truncate">
+                    {editNama || editingStudent.nama} ({editNisn || editingOriginalNisn}) — Kelas {editKelasId || editingStudent.kelasId}
                   </p>
                 </div>
               </div>
               <button
-                onClick={() => setEditingStudent(null)}
-                className="text-slate-400 hover:text-slate-600 p-1"
+                type="button"
+                onClick={() => {
+                  setEditingStudent(null);
+                  setEditingOriginalNisn("");
+                  setEditStudentError(null);
+                }}
+                className="text-slate-400 hover:text-slate-600 p-1 shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveStudentInfo} className="space-y-4">
+            {editStudentError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                {editStudentError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveStudentInfo} className="space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    NISN Murid
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    required
+                    value={editNisn}
+                    onChange={(e) => {
+                      setEditStudentError(null);
+                      setEditNisn(e.target.value.replace(/[^0-9]/g, ""));
+                    }}
+                    placeholder="Masukkan NISN angka"
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-mono font-bold focus:ring-2 focus:ring-emerald-600 focus:bg-white focus:outline-none text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Kelas
+                  </label>
+                  <select
+                    value={editKelasId}
+                    onChange={(e) => setEditKelasId(e.target.value)}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold focus:ring-2 focus:ring-emerald-600 focus:bg-white focus:outline-none text-slate-900"
+                  >
+                    {classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.nama}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Nama Lengkap Murid
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editNama}
+                  onChange={(e) => {
+                    setEditStudentError(null);
+                    setEditNama(e.target.value);
+                  }}
+                  className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold focus:ring-2 focus:ring-emerald-600 focus:bg-white focus:outline-none text-slate-900"
+                />
+              </div>
+
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1.5">
                   <Phone className="w-3.5 h-3.5 text-emerald-600" />
@@ -1471,7 +1694,7 @@ export default function PendampinganMurid({
                   value={editKontak}
                   onChange={(e) => setEditKontak(e.target.value)}
                   placeholder="Contoh: 0812-7890-1122"
-                  className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium focus:ring-2 focus:ring-emerald-600 focus:outline-none text-slate-900"
+                  className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium focus:ring-2 focus:ring-emerald-600 focus:bg-white focus:outline-none text-slate-900"
                 />
               </div>
 
@@ -1481,25 +1704,29 @@ export default function PendampinganMurid({
                   <span>Catatan Khusus Pendampingan (Jika Ada)</span>
                 </label>
                 <textarea
-                  rows={4}
+                  rows={3}
                   value={editCatatan}
                   onChange={(e) => setEditCatatan(e.target.value)}
                   placeholder="Masukkan catatan khusus perkembangan siswa, prestasi, kendala kesehatan, hafalan Al-Qur'an, atau pesan dari orangtua..."
-                  className="w-full p-3 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium focus:ring-2 focus:ring-emerald-600 focus:outline-none text-slate-900"
+                  className="w-full p-3 bg-slate-50 border border-slate-300 rounded-xl text-xs font-medium focus:ring-2 focus:ring-emerald-600 focus:bg-white focus:outline-none text-slate-900"
                 />
               </div>
 
-              <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100">
+              <div className="pt-2 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setEditingStudent(null)}
-                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition"
+                  onClick={() => {
+                    setEditingStudent(null);
+                    setEditingOriginalNisn("");
+                    setEditStudentError(null);
+                  }}
+                  className="w-full sm:w-auto px-4 py-2.5 sm:py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl shadow-md transition flex items-center gap-1.5"
+                  className="w-full sm:w-auto px-5 py-2.5 sm:py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl shadow-md transition flex items-center justify-center gap-1.5"
                 >
                   <Save className="w-4 h-4" />
                   <span>Simpan Perubahan</span>
@@ -1752,7 +1979,14 @@ export default function PendampinganMurid({
                   {fotoUrl ? (
                     <div className="space-y-2">
                       <div className="relative h-40 max-w-md mx-auto rounded-lg overflow-hidden border border-slate-200 shadow-sm">
-                        <img src={fotoUrl} alt="Preview Foto" className="w-full h-full object-cover" />
+                        <img
+                          src={normalizeOfflineFotoUrl(fotoUrl)}
+                          alt="Preview Foto"
+                          onError={(e) => {
+                            e.currentTarget.src = SAMPLE_FOTO_PEMBIASAAN;
+                          }}
+                          className="w-full h-full object-cover"
+                        />
                         <button
                           type="button"
                           onClick={() => setFotoUrl("")}
@@ -1791,21 +2025,21 @@ export default function PendampinganMurid({
                   <div className="flex items-center gap-2 overflow-x-auto pb-1">
                     <button
                       type="button"
-                      onClick={() => setFotoUrl("https://images.unsplash.com/photo-1542810634-71277d95dcbb?auto=format&fit=crop&w=800&q=80")}
+                      onClick={() => setFotoUrl(SAMPLE_FOTO_PEMBIASAAN)}
                       className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-[10px] font-bold text-slate-700 rounded-md border border-slate-200 shrink-0"
                     >
                       📷 Sample Sholat/Pembiasaan
                     </button>
                     <button
                       type="button"
-                      onClick={() => setFotoUrl("https://images.unsplash.com/photo-1577896851231-70ef18881754?auto=format&fit=crop&w=800&q=80")}
+                      onClick={() => setFotoUrl(SAMPLE_FOTO_HOME_VISIT)}
                       className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-[10px] font-bold text-slate-700 rounded-md border border-slate-200 shrink-0"
                     >
                       📷 Sample Home Visit
                     </button>
                     <button
                       type="button"
-                      onClick={() => setFotoUrl("https://images.unsplash.com/photo-1524178232363-1fb2b075b655?auto=format&fit=crop&w=800&q=80")}
+                      onClick={() => setFotoUrl(SAMPLE_FOTO_PARENTING)}
                       className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-[10px] font-bold text-slate-700 rounded-md border border-slate-200 shrink-0"
                     >
                       📷 Sample Rapat Wali Murid
@@ -1870,7 +2104,14 @@ export default function PendampinganMurid({
 
             <div className="w-full max-h-[60vh] bg-black flex items-center justify-center overflow-hidden">
               {previewFoto.fotoUrl ? (
-                <img src={previewFoto.fotoUrl} alt={previewFoto.judul} className="max-w-full max-h-[60vh] object-contain" />
+                <img
+                  src={normalizeOfflineFotoUrl(previewFoto.fotoUrl)}
+                  alt={previewFoto.judul}
+                  onError={(e) => {
+                    e.currentTarget.src = SAMPLE_FOTO_PEMBIASAAN;
+                  }}
+                  className="max-w-full max-h-[60vh] object-contain"
+                />
               ) : (
                 <div className="py-12 text-slate-400 text-xs">Foto tidak tersedia</div>
               )}
@@ -2185,7 +2426,14 @@ export default function PendampinganMurid({
                         <div key={f.id} className="border border-slate-300 rounded-lg p-3 bg-white space-y-2 break-inside-avoid">
                           <div className="w-full h-40 rounded border border-slate-200 overflow-hidden bg-slate-100 flex items-center justify-center">
                             {f.fotoUrl ? (
-                              <img src={f.fotoUrl} alt={f.judul} className="w-full h-full object-cover" />
+                              <img
+                                src={normalizeOfflineFotoUrl(f.fotoUrl)}
+                                alt={f.judul}
+                                onError={(e) => {
+                                  e.currentTarget.src = SAMPLE_FOTO_PEMBIASAAN;
+                                }}
+                                className="w-full h-full object-cover"
+                              />
                             ) : (
                               <span className="text-[10px] text-slate-400">Tanpa foto</span>
                             )}

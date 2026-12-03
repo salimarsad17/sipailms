@@ -34,8 +34,12 @@ import {
   Save,
   Wand2,
   CalendarDays,
-  ExternalLink
+  ExternalLink,
+  Upload,
+  FileUp,
+  FileText
 } from "lucide-react";
+import * as XLSX from "xlsx";
 import { Siswa, NilaiSemesterParalel, Kelas, RekapNilaiTotal } from "../../types";
 import { LOGO_WAY_KANAN } from "../../assets/logoWayKananBase64";
 
@@ -226,6 +230,13 @@ export default function PenilaianSemesterParalel({
   const [isBatchScoreModalOpen, setIsBatchScoreModalOpen] = useState<boolean>(false);
   const [batchScoreTarget, setBatchScoreTarget] = useState<string>("all_formatif"); // "all_formatif" | "all_uh" | "all_t" | "uh1".."uh10" | "t1".."t5" | "pts" | "pas"
   const [batchScoreVal, setBatchScoreVal] = useState<number>(85);
+
+  // Upload Nilai Modal States
+  const [isUploadNilaiModalOpen, setIsUploadNilaiModalOpen] = useState<boolean>(false);
+  const [uploadTab, setUploadTab] = useState<"file" | "paste">("file");
+  const [uploadRawText, setUploadRawText] = useState<string>("");
+  const [uploadParsedList, setUploadParsedList] = useState<NilaiSemesterParalel[]>([]);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   // Inline Direct Table Edit Handler
   const handleInlineScoreChange = (
@@ -1133,6 +1144,321 @@ export default function PenilaianSemesterParalel({
     document.body.removeChild(link);
   };
 
+  // Upload / Import Nilai Paralel Helpers
+  const clampScoreVal = (val: unknown, fallback = 0): number => {
+    if (val === undefined || val === null || val === "") return fallback;
+    const num = Number(String(val).replace(",", ".").trim());
+    if (isNaN(num)) return fallback;
+    return Math.min(100, Math.max(0, Math.round(num)));
+  };
+
+  const cleanUploadedNisn = (raw: unknown): string => {
+    return String(raw ?? "")
+      .replace(/^="/, "")
+      .replace(/"$/, "")
+      .replace(/[^0-9]/g, "")
+      .trim();
+  };
+
+  const parseParalelMatrixRows = (matrix: unknown[][]) => {
+    const rows = matrix
+      .map((r) => (Array.isArray(r) ? r.map((c) => String(c ?? "").trim()) : []))
+      .filter((r) => r.some((c) => c !== ""));
+
+    if (rows.length === 0) {
+      setUploadError("Berkas atau data yang ditempel masih kosong.");
+      setUploadParsedList([]);
+      return;
+    }
+
+    let headerIdx = -1;
+    let nisnCol = -1;
+    let namaCol = -1;
+    let kelasCol = -1;
+    let semesterCol = -1;
+    let mapelCol = -1;
+    const uhCols: number[] = Array(10).fill(-1);
+    const tCols: number[] = Array(5).fill(-1);
+    let ptsCol = -1;
+    let pasCol = -1;
+
+    for (let i = 0; i < Math.min(rows.length, 15); i++) {
+      const lowerRow = rows[i].map((c) => c.toLowerCase().trim());
+      if (lowerRow.some((c) => c.includes("nisn") || c === "nama siswa" || c.includes("uh 1") || c === "uh1")) {
+        headerIdx = i;
+        lowerRow.forEach((cell, idx) => {
+          const compact = cell.replace(/\s+/g, "");
+          if (cell.includes("nisn") && nisnCol === -1) nisnCol = idx;
+          else if ((cell.includes("nama") || cell === "siswa") && namaCol === -1) namaCol = idx;
+          else if ((cell.includes("kelas") || cell.includes("rombel")) && kelasCol === -1) kelasCol = idx;
+          else if (cell.includes("semester") && semesterCol === -1) semesterCol = idx;
+          else if ((cell.includes("mapel") || cell.includes("mata pelajaran")) && mapelCol === -1) mapelCol = idx;
+          else if (/^uh0*([1-9]|10)$/.test(compact)) {
+            const uIdx = parseInt(compact.replace("uh", ""), 10) - 1;
+            if (uIdx >= 0 && uIdx < 10) uhCols[uIdx] = idx;
+          } else if (/^t0*([1-5])$/.test(compact) || /^tugas0*([1-5])$/.test(compact)) {
+            const tIdx = parseInt(compact.replace(/[^0-9]/g, ""), 10) - 1;
+            if (tIdx >= 0 && tIdx < 5) tCols[tIdx] = idx;
+          } else if (compact === "pts" && ptsCol === -1) ptsCol = idx;
+          else if (compact === "pas" && pasCol === -1) pasCol = idx;
+        });
+        break;
+      }
+    }
+
+    const startRow = headerIdx >= 0 ? headerIdx + 1 : 0;
+    const parsed: NilaiSemesterParalel[] = [];
+
+    for (let i = startRow; i < rows.length; i++) {
+      const cols = rows[i];
+      const joined = cols.join(" ").toLowerCase();
+      if (
+        joined.includes("rekapitulasi penilaian") ||
+        joined.includes("kkm acuan") ||
+        joined.includes("rata-rata")
+      ) {
+        continue;
+      }
+
+      let rawNisn = "";
+      let rawNama = "";
+      let rawKelas = "";
+      let rowSem: "1" | "2" = selectedSemester;
+      let rowMapel = selectedMapel;
+      let uhList = Array(10).fill(80);
+      let tList = Array(5).fill(85);
+      let pts = 80;
+      let pas = 80;
+
+      if (headerIdx >= 0) {
+        rawNisn = nisnCol >= 0 ? cleanUploadedNisn(cols[nisnCol]) : "";
+        rawNama = namaCol >= 0 ? (cols[namaCol] || "").trim() : "";
+        rawKelas = kelasCol >= 0 ? (cols[kelasCol] || "").trim() : "";
+        if (semesterCol >= 0) {
+          const semRaw = (cols[semesterCol] || "").toLowerCase();
+          if (semRaw.includes("2") || semRaw.includes("genap")) rowSem = "2";
+          else if (semRaw.includes("1") || semRaw.includes("ganjil")) rowSem = "1";
+        }
+        if (mapelCol >= 0 && cols[mapelCol]) rowMapel = cols[mapelCol].trim();
+
+        uhList = uhCols.map((cIdx) => (cIdx >= 0 ? clampScoreVal(cols[cIdx], 80) : 80));
+        tList = tCols.map((cIdx) => (cIdx >= 0 ? clampScoreVal(cols[cIdx], 85) : 85));
+        pts = ptsCol >= 0 ? clampScoreVal(cols[ptsCol], 80) : 80;
+        pas = pasCol >= 0 ? clampScoreVal(cols[pasCol], 80) : 80;
+      } else {
+        // Without header: support [NISN, Nama, Kelas, UH1..10, T1..5, PTS, PAS] (optional leading No column)
+        const firstDigits = cleanUploadedNisn(cols[0]);
+        const hasNoCol = cols.length >= 18 && firstDigits.length <= 3 && cleanUploadedNisn(cols[1]).length >= 4;
+        const offset = hasNoCol ? 1 : 0;
+        rawNisn = cleanUploadedNisn(cols[offset]);
+        rawNama = (cols[offset + 1] || "").trim();
+        rawKelas = (cols[offset + 2] || "").trim();
+        uhList = Array.from({ length: 10 }, (_, idx) => clampScoreVal(cols[offset + 3 + idx], 80));
+        tList = Array.from({ length: 5 }, (_, idx) => clampScoreVal(cols[offset + 13 + idx], 85));
+        pts = clampScoreVal(cols[offset + 18], 80);
+        pas = clampScoreVal(cols[offset + 19], 80);
+      }
+
+      if (!rawNisn && !rawNama) continue;
+
+      const matchedStudent =
+        students.find((s) => cleanUploadedNisn(s.nisn) === rawNisn && rawNisn !== "") ||
+        students.find((s) => s.nama.trim().toLowerCase() === rawNama.toLowerCase());
+
+      const finalNisn = matchedStudent?.nisn || rawNisn;
+      const finalNama = matchedStudent?.nama || rawNama;
+      const fallbackClass =
+        selectedKelasParalel !== "Semua"
+          ? selectedKelasParalel
+          : classes[0]?.id || "VII-A";
+      const finalKelas = matchedStudent?.kelasId || rawKelas || fallbackClass;
+
+      if (!finalNisn || !finalNama) continue;
+
+      const existingMatch = nilaiParalelList.find(
+        (r) =>
+          (cleanUploadedNisn(r.siswaNisn) === cleanUploadedNisn(finalNisn) ||
+            r.siswaNama.trim().toLowerCase() === finalNama.toLowerCase()) &&
+          r.semester === rowSem &&
+          r.mapel === rowMapel
+      );
+
+      parsed.push({
+        id: existingMatch?.id || `nil_${finalNisn}_sem${rowSem}_${finalKelas}`,
+        siswaNisn: finalNisn,
+        siswaNama: finalNama,
+        kelasParalel: finalKelas,
+        semester: rowSem,
+        mapel: rowMapel,
+        uhList,
+        tList,
+        uhDates: existingMatch?.uhDates || [...defaultUhDates],
+        tDates: existingMatch?.tDates || [...defaultTDates],
+        pts,
+        ptsDate: existingMatch?.ptsDate || "2026-10-05",
+        pas,
+        pasDate: existingMatch?.pasDate || "2026-12-15",
+        kkm: existingMatch?.kkm || 75,
+        isDeleted: false
+      });
+    }
+
+    if (parsed.length === 0) {
+      setUploadError("Tidak ditemukan baris nilai siswa yang valid. Silakan gunakan Template Excel/CSV yang tersedia.");
+      setUploadParsedList([]);
+      return;
+    }
+
+    setUploadError(null);
+    setUploadParsedList(parsed);
+  };
+
+  const parseParalelTextData = (text: string) => {
+    const lines = text.split(/\r?\n/).filter((l) => l.trim() !== "");
+    const matrix = lines.map((line) => {
+      if (line.includes("\t")) return line.split("\t");
+      if (line.includes(";")) return line.split(";");
+      return line.split(",");
+    });
+    parseParalelMatrixRows(matrix);
+  };
+
+  const handleUploadParalelFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const lowerName = file.name.toLowerCase();
+    const reader = new FileReader();
+
+    if (lowerName.endsWith(".xlsx") || lowerName.endsWith(".xls")) {
+      reader.onload = (ev) => {
+        try {
+          const data = new Uint8Array(ev.target?.result as ArrayBuffer);
+          const wb = XLSX.read(data, { type: "array" });
+          const sheet = wb.Sheets[wb.SheetNames[0]];
+          const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: "" });
+          setUploadRawText(`File Excel: ${file.name} (${matrix.length} baris)`);
+          parseParalelMatrixRows(matrix);
+        } catch {
+          setUploadError("Gagal membaca file Excel. Pastikan format .xlsx atau .xls valid.");
+        }
+      };
+      reader.readAsArrayBuffer(file);
+    } else {
+      reader.onload = (ev) => {
+        const content = (ev.target?.result as string) || "";
+        setUploadRawText(content);
+        parseParalelTextData(content);
+      };
+      reader.readAsText(file);
+    }
+    e.target.value = "";
+  };
+
+  const handleDownloadTemplateParalelXls = () => {
+    const headers = [
+      "NISN",
+      "Nama Siswa",
+      "Kelas",
+      "UH 1", "UH 2", "UH 3", "UH 4", "UH 5", "UH 6", "UH 7", "UH 8", "UH 9", "UH 10",
+      "T 1", "T 2", "T 3", "T 4", "T 5",
+      "PTS",
+      "PAS"
+    ];
+
+    const dataRows =
+      activeRecords.length > 0
+        ? activeRecords.map((r) => [
+            r.siswaNisn,
+            r.siswaNama,
+            r.kelasParalel,
+            ...ensure10Uh(r.uhList),
+            ...ensure5T(r.tList, r.uhList),
+            r.pts,
+            r.pas
+          ])
+        : [
+            [
+              "0098765431",
+              "Ahmad Fauzi",
+              selectedKelasParalel === "Semua" ? "VII-A" : selectedKelasParalel,
+              85, 86, 84, 88, 87, 85, 84, 86, 88, 89,
+              85, 88, 86, 90, 88,
+              84,
+              86
+            ]
+          ];
+
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...dataRows]);
+    ws["!cols"] = [
+      { wch: 15 },
+      { wch: 26 },
+      { wch: 10 },
+      ...Array(17).fill({ wch: 7 })
+    ];
+    const range = XLSX.utils.decode_range(ws["!ref"] || "A1:T2");
+    for (let R = range.s.r + 1; R <= range.e.r; ++R) {
+      const addr = XLSX.utils.encode_cell({ r: R, c: 0 });
+      if (ws[addr]) ws[addr].t = "s";
+    }
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Template_Nilai_Paralel");
+    XLSX.writeFile(wb, `Template_Upload_Nilai_${selectedKelasParalel}_Sem${selectedSemester}.xlsx`);
+    showToast("Template Excel Penilaian Paralel berhasil diunduh!");
+  };
+
+  const handleDownloadTemplateParalelCsv = () => {
+    const header =
+      "NISN,Nama Siswa,Kelas,UH 1,UH 2,UH 3,UH 4,UH 5,UH 6,UH 7,UH 8,UH 9,UH 10,T 1,T 2,T 3,T 4,T 5,PTS,PAS\n";
+    const body =
+      activeRecords.length > 0
+        ? activeRecords
+            .map(
+              (r) =>
+                `="${r.siswaNisn}",${r.siswaNama},${r.kelasParalel},${ensure10Uh(r.uhList).join(",")},${ensure5T(r.tList, r.uhList).join(",")},${r.pts},${r.pas}`
+            )
+            .join("\n")
+        : `="0098765431",Ahmad Fauzi,${selectedKelasParalel === "Semua" ? "VII-A" : selectedKelasParalel},85,86,84,88,87,85,84,86,88,89,85,88,86,90,88,84,86`;
+
+    const blob = new Blob(["\uFEFF" + header + body], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `Template_Upload_Nilai_${selectedKelasParalel}_Sem${selectedSemester}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    showToast("Template CSV Penilaian Paralel berhasil diunduh!");
+  };
+
+  const handleConfirmUploadParalel = () => {
+    if (uploadParsedList.length === 0) return;
+
+    const updatedList = [...nilaiParalelList];
+    uploadParsedList.forEach((imp) => {
+      const idx = updatedList.findIndex(
+        (r) =>
+          r.id === imp.id ||
+          (cleanUploadedNisn(r.siswaNisn) === cleanUploadedNisn(imp.siswaNisn) &&
+            r.semester === imp.semester &&
+            r.mapel === imp.mapel)
+      );
+      if (idx >= 0) {
+        updatedList[idx] = { ...updatedList[idx], ...imp, isDeleted: false };
+      } else {
+        updatedList.push(imp);
+      }
+    });
+
+    onUpdateNilaiParalelList(updatedList);
+    const total = uploadParsedList.length;
+    setIsUploadNilaiModalOpen(false);
+    setUploadRawText("");
+    setUploadParsedList([]);
+    setUploadError(null);
+    showToast(`Berhasil mengupload & menyimpan ${total} data nilai siswa!`);
+  };
+
   // Open Print PDF Dialog & Modal
   const handlePrintPdf = () => {
     setIsPrintViewOpen(true);
@@ -1690,6 +2016,20 @@ export default function PenilaianSemesterParalel({
             >
               <Plus className="w-4 h-4" />
               <span>+ Tambah Data</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setUploadError(null);
+                setIsUploadNilaiModalOpen(true);
+              }}
+              className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold rounded-xl transition flex items-center gap-1.5 shadow-sm cursor-pointer"
+              title="Upload / Impor Nilai dari Excel atau CSV"
+              id="btn-upload-nilai-paralel"
+            >
+              <Upload className="w-4 h-4" />
+              <span>Upload Nilai</span>
             </button>
 
             <button
@@ -3457,6 +3797,225 @@ export default function PenilaianSemesterParalel({
               <div className="pt-2 border-t border-slate-300 text-[8px] text-slate-500 flex justify-between items-center">
                 <span>Dokumen Resmi Rekap Nilai Akademik PAI • UPT SMPN 2 Rebang Tangkas</span>
                 <span>Dicetak pada: {formatDateIndoLong(printTanggalCetak)}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Upload & Import Nilai Paralel Modal */}
+      {isUploadNilaiModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 animate-fadeIn">
+          <div className="bg-white rounded-2xl max-w-3xl w-full p-4 sm:p-6 shadow-2xl space-y-4 text-left border border-slate-200 max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-blue-100 text-blue-700 rounded-xl">
+                  <Upload className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                    Upload & Impor Nilai Semester ({selectedKelasParalel} • Semester {selectedSemester})
+                  </h3>
+                  <p className="text-[11px] sm:text-xs text-slate-500 font-medium">
+                    Unggah file Excel (.xlsx/.xls), CSV, atau tempel data nilai UH 1–10, Tugas 1–5, PTS, dan PAS
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsUploadNilaiModalOpen(false);
+                  setUploadRawText("");
+                  setUploadParsedList([]);
+                  setUploadError(null);
+                }}
+                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4 overflow-y-auto pr-1 flex-1 text-xs">
+              <div className="p-3.5 bg-blue-50/70 border border-blue-200/70 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <span className="font-bold text-blue-950 flex items-center gap-1.5">
+                    <FileSpreadsheet className="w-4 h-4 text-blue-700" />
+                    Template & Kompatibel Hasil Unduh Excel
+                  </span>
+                  <p className="text-[11px] text-blue-800 leading-relaxed">
+                    Kolom: <code className="bg-blue-100 px-1 py-0.5 rounded font-mono font-bold">NISN, Nama Siswa, Kelas, UH 1..UH 10, T 1..T 5, PTS, PAS</code>
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleDownloadTemplateParalelXls}
+                    className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-lg shadow-xs flex items-center gap-1.5 transition cursor-pointer text-xs"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-amber-300" />
+                    <span>Template XLS</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadTemplateParalelCsv}
+                    className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 font-bold border border-slate-300 rounded-lg shadow-xs flex items-center gap-1 transition cursor-pointer text-xs"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-slate-600" />
+                    <span>Template CSV</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex border-b border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setUploadTab("file")}
+                  className={`py-2 px-4 font-bold border-b-2 transition flex items-center gap-1.5 ${
+                    uploadTab === "file"
+                      ? "border-blue-600 text-blue-700"
+                      : "border-transparent text-slate-400 hover:text-slate-600"
+                  }`}
+                >
+                  <FileUp className="w-4 h-4" />
+                  <span>Pilih Berkas Excel / CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUploadTab("paste")}
+                  className={`py-2 px-4 font-bold border-b-2 transition flex items-center gap-1.5 ${
+                    uploadTab === "paste"
+                      ? "border-blue-600 text-blue-700"
+                      : "border-transparent text-slate-400 hover:text-slate-600"
+                  }`}
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>Tempel Data dari Excel</span>
+                </button>
+              </div>
+
+              {uploadTab === "file" ? (
+                <div className="border-2 border-dashed border-slate-300 hover:border-blue-500 rounded-2xl p-6 text-center space-y-3 bg-slate-50/50 transition">
+                  <div className="p-3 bg-blue-100 text-blue-700 rounded-full w-12 h-12 mx-auto flex items-center justify-center">
+                    <Upload className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <span className="block font-bold text-slate-800 text-sm">
+                      Pilih berkas nilai (.xlsx, .xls, .csv, atau .txt)
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      Mendukung file hasil Unduh Excel, Template XLS/CSV, atau file Excel buatan sendiri
+                    </span>
+                  </div>
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv,.txt"
+                    onChange={handleUploadParalelFile}
+                    className="block w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-blue-600 file:text-white hover:file:bg-blue-700 file:cursor-pointer cursor-pointer"
+                  />
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <label className="block font-bold text-slate-700">
+                    Tempelkan Baris Data Nilai (Salin dari Excel / Google Sheets):
+                  </label>
+                  <textarea
+                    rows={5}
+                    value={uploadRawText}
+                    onChange={(e) => {
+                      setUploadRawText(e.target.value);
+                      parseParalelTextData(e.target.value);
+                    }}
+                    placeholder={"0098765431\tAhmad Fauzi\tVII-A\t85\t86\t84\t88\t87\t85\t84\t86\t88\t89\t85\t88\t86\t90\t88\t84\t86"}
+                    className="w-full p-3 font-mono text-xs bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              {uploadError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl flex items-center gap-2 font-medium">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{uploadError}</span>
+                </div>
+              )}
+
+              {uploadParsedList.length > 0 && (
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    Pratinjau Data Nilai ({uploadParsedList.length} Siswa Terdeteksi)
+                  </span>
+                  <div className="max-h-52 overflow-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-left border-collapse text-[11px]">
+                      <thead className="bg-slate-100 text-slate-600 font-bold sticky top-0">
+                        <tr>
+                          <th className="p-2">No</th>
+                          <th className="p-2">NISN</th>
+                          <th className="p-2">Nama Siswa</th>
+                          <th className="p-2">Kelas</th>
+                          <th className="p-2 text-center">Rerata Formatif</th>
+                          <th className="p-2 text-center">PTS</th>
+                          <th className="p-2 text-center">PAS</th>
+                          <th className="p-2 text-center">Nilai Akhir</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {uploadParsedList.map((rec, idx) => {
+                          const rerataF = computeRerataFormatif(rec.uhList, rec.tList);
+                          const na = computeNilaiAkhir(rerataF, rec.pts, rec.pas);
+                          return (
+                            <tr key={`${rec.id}-${idx}`} className="hover:bg-slate-50">
+                              <td className="p-2 text-slate-400 font-bold">{idx + 1}</td>
+                              <td className="p-2 font-mono font-bold text-slate-800">{rec.siswaNisn}</td>
+                              <td className="p-2 font-bold text-slate-900">{rec.siswaNama}</td>
+                              <td className="p-2">
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 font-bold">
+                                  {rec.kelasParalel}
+                                </span>
+                              </td>
+                              <td className="p-2 text-center font-semibold">{rerataF}</td>
+                              <td className="p-2 text-center font-semibold">{rec.pts}</td>
+                              <td className="p-2 text-center font-semibold">{rec.pas}</td>
+                              <td className={`p-2 text-center font-black ${na >= 75 ? "text-emerald-700" : "text-red-600"}`}>
+                                {na}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2 shrink-0">
+              <span className="text-slate-400 text-[11px] font-medium">
+                {uploadParsedList.length > 0
+                  ? `${uploadParsedList.length} nilai siswa siap diterapkan pada Semester ${selectedSemester}.`
+                  : "Silakan pilih berkas atau tempel data terlebih dahulu."}
+              </span>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsUploadNilaiModalOpen(false);
+                    setUploadRawText("");
+                    setUploadParsedList([]);
+                    setUploadError(null);
+                  }}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl transition text-xs"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={uploadParsedList.length === 0}
+                  onClick={handleConfirmUploadParalel}
+                  className="px-5 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-bold rounded-xl shadow-md transition flex items-center gap-1.5 text-xs"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>Simpan Nilai ({uploadParsedList.length} Siswa)</span>
+                </button>
               </div>
             </div>
           </div>
