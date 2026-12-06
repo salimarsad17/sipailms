@@ -318,7 +318,10 @@ export default function CbtStudentExamRunner({
       return Array.isArray(ans.values) && ans.values.length > 0;
     }
     if (q.question_type === "menjodohkan") {
-      return ans.pairs && Object.keys(ans.pairs).length > 0;
+      return (
+        Boolean(ans.pairs) &&
+        Object.values(ans.pairs).some((v) => String(v || "").trim().length > 0)
+      );
     }
     return Boolean(String(ans.text || "").trim());
   };
@@ -539,9 +542,18 @@ export default function CbtStudentExamRunner({
         answersMap={answersMap}
         flaggedSet={flaggedSet}
         onSelectIndex={(idx) => setCurrentIndex(idx)}
-        onPrev={() => setCurrentIndex((prev) => Math.max(0, prev - perPage))}
+        onPrev={() =>
+          setCurrentIndex((prev) =>
+            Math.max(0, Math.floor(prev / perPage) * perPage - perPage)
+          )
+        }
         onNext={() =>
-          setCurrentIndex((prev) => Math.min(questions.length - 1, prev + perPage))
+          setCurrentIndex((prev) =>
+            Math.min(
+              Math.max(0, questions.length - 1),
+              Math.floor(prev / perPage) * perPage + perPage
+            )
+          )
         }
         onAnswerChange={(qid, ans) => persistAnswer(qid, ans)}
         onToggleFlag={(qid) => toggleFlagQuestion(qid)}

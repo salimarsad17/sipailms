@@ -79,6 +79,12 @@ import {
 } from "../../services/videoBlobStorage";
 import PaiSmartGameGeneratorGuru from "../pai-game/PaiSmartGameGeneratorGuru";
 import { PaiGameOfflineStore } from "../../services/paiGameOfflineStore";
+import {
+  parseCbtQuestionFile,
+  parseCbtQuestionText,
+  draftsToLmsSoalItems,
+  ParsedCbtQuestionDraft
+} from "../../services/cbtDocumentParser";
 
 interface MediaAjarViewProps {
   guruNama?: string;
@@ -136,6 +142,9 @@ export interface LmsSoalItem {
   gambarUrl?: string;
   dalilArab?: string;
   dalilTerjemahan?: string;
+  tableData?: { headers: string[]; rows: string[][] };
+  audioUrl?: string;
+  videoUrl?: string;
 }
 
 export interface LmsPaket {
@@ -484,8 +493,13 @@ export default function MediaAjarView({
   const [isDigitalClassOpen, setIsDigitalClassOpen] = useState<boolean>(false);
   const [activeDigitalClassPaket, setActiveDigitalClassPaket] = useState<LmsPaket | null>(null);
   const [digitalClassActiveTab, setDigitalClassActiveTab] = useState<"modul" | "video" | "kuis" | "tugas">("modul");
-  const [digitalClassQuizAnswers, setDigitalClassQuizAnswers] = useState<Record<number, number>>({});
-  const [digitalClassQuizSubmitted, setDigitalClassQuizSubmitted] = useState<boolean>(false);
+  const [dcCurrentIdx, setDcCurrentIdx] = useState<number>(0);
+  const [dcAnswersMap, setDcAnswersMap] = useState<Record<string, Record<string, any>>>({});
+  const [dcFlaggedSet, setDcFlaggedSet] = useState<Set<string>>(new Set());
+  const [dcSecondsLeft, setDcSecondsLeft] = useState<number>(15 * 60);
+  const [dcFinished, setDcFinished] = useState<boolean>(false);
+  const [dcCorrectCount, setDcCorrectCount] = useState<number>(0);
+  const [dcGradableCount, setDcGradableCount] = useState<number>(0);
 
   // ==================== SHARE KE DASHBOARD SISWA STATES ====================
   const [sharedToSiswaList, setSharedToSiswaList] = useState<SharedMediaAjarItem[]>(() =>
@@ -551,6 +565,9 @@ export default function MediaAjarView({
   // Upload/Import Soal state
   const [lmsUploadText, setLmsUploadText] = useState<string>("");
   const [lmsUploadedFileName, setLmsUploadedFileName] = useState<string>("");
+  const [lmsIsParsingUpload, setLmsIsParsingUpload] = useState<boolean>(false);
+  const [lmsUploadedDrafts, setLmsUploadedDrafts] = useState<ParsedCbtQuestionDraft[] | null>(null);
+  const [lmsUploadWarnings, setLmsUploadWarnings] = useState<string[]>([]);
 
   // ==================== FORM INPUT / UPLOAD STATES ====================
   const [uploadCategory, setUploadCategory] = useState<"video" | "game" | "lms">("video");
@@ -578,10 +595,44 @@ export default function MediaAjarView({
   const [aiStep, setAiStep] = useState<string>("");
   const [aiProgress, setAiProgress] = useState<number>(0);
 
+  const [confirmModal, setConfirmModal] = useState<{
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    onConfirm: () => void;
+  } | null>(null);
+
   // Notification helper
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
+  };
+
+  // iFrame-safe Clipboard Copy Helper
+  const copyTextSafely = async (text: string, successMessage: string) => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        showToast(successMessage);
+        return;
+      }
+    } catch {
+      // Fallback to execCommand below
+    }
+    try {
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand("copy");
+      document.body.removeChild(textarea);
+      showToast(successMessage);
+    } catch {
+      showToast("Salin manual: " + text);
+    }
   };
 
   // Filtered lists
@@ -706,7 +757,7 @@ export default function MediaAjarView({
         }
         showToast(`✓ Video "${file.name}" siap diputar langsung di pemutar aplikasi!`);
       } catch {
-        alert("Gagal membaca berkas video. Pastikan format MP4/WebM/OGG valid.");
+        showToast("Gagal membaca berkas video. Pastikan format MP4/WebM/OGG valid.");
       } finally {
         setIsUploadingVideo(false);
       }
@@ -719,7 +770,7 @@ export default function MediaAjarView({
   const handleSaveNewMedia = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formJudul.trim()) {
-      alert("Harap masukkan judul media ajar!");
+      showToast("Harap masukkan judul media ajar terlebih dahulu!");
       return;
     }
 
@@ -761,6 +812,7 @@ export default function MediaAjarView({
       setQuizzes([newQuiz, ...quizzes]);
       showToast(`Soal game kuis Kelas ${formKelas} berhasil ditambahkan!`);
     } else if (uploadCategory === "lms") {
+      const defaultSoal = getDefaultSoalForLms(formKelas, formMateri || "Materi PAI");
       const newLms: LmsPaket = {
         id: "lms-" + Date.now(),
         kelas: formKelas,
@@ -769,12 +821,13 @@ export default function MediaAjarView({
         materi: formMateri || "Materi PAI",
         deskripsi: formDeskripsi || "Paket Ujian Berbasis Komputer (CBT) PAI terpadu.",
         videoCount: 1,
-        kuisCount: 5,
+        kuisCount: defaultSoal.length,
         status: "Aktif",
-        isCustom: true
+        isCustom: true,
+        soalList: defaultSoal
       };
       setLmsList([newLms, ...lmsList]);
-      showToast(`Paket Ujian CBT Kelas ${formKelas} berhasil diterbitkan!`);
+      showToast(`Paket Ujian CBT Kelas ${formKelas} (${defaultSoal.length} soal) berhasil diterbitkan!`);
     }
 
     setIsUploadModalOpen(false);
@@ -855,22 +908,28 @@ export default function MediaAjarView({
       setQuizzes(updated);
       showToast("Perubahan kuis game edukasi berhasil disimpan!");
     } else if (editingItemType === "lms" && editingLms) {
+      const updatedLmsItem: LmsPaket = {
+        ...editingLms,
+        judul: formJudul,
+        kelas: formKelas,
+        semester: formSemester,
+        materi: formMateri,
+        deskripsi: formDeskripsi,
+        soalList: lmsEditingSoalList,
+        kuisCount: lmsEditingSoalList.length
+      };
       const updated = lmsList.map((l) =>
-        l.id === editingLms.id
-          ? {
-              ...l,
-              judul: formJudul,
-              kelas: formKelas,
-              semester: formSemester,
-              materi: formMateri,
-              deskripsi: formDeskripsi,
-              soalList: lmsEditingSoalList,
-              kuisCount: lmsEditingSoalList.length
-            }
-          : l
+        l.id === editingLms.id ? updatedLmsItem : l
       );
       setLmsList(updated);
-      showToast("Perubahan paket CBT & bank soal (PG & Essay) berhasil disimpan!");
+      const syncedShared = SharedMediaAjarStorage.syncSharedBySourceId(editingLms.id, {
+        judul: formJudul,
+        materi: formMateri,
+        deskripsi: formDeskripsi,
+        soalList: getLmsQuestionsSnapshot(updatedLmsItem)
+      });
+      setSharedToSiswaList(syncedShared);
+      showToast("Perubahan paket CBT & bank soal tersimpan dan disinkronkan ke Dashboard Siswa!");
     }
 
     setIsEditModalOpen(false);
@@ -878,32 +937,47 @@ export default function MediaAjarView({
 
   // Delete Video
   const handleDeleteVideo = (id: string, judul: string) => {
-    if (window.confirm(`Apakah Anda yakin ingin menghapus video "${judul}"?`)) {
-      const updated = videos.filter((v) => v.id !== id);
-      setVideos(updated);
-      if (activeVideo.id === id && updated.length > 0) {
-        setActiveVideo(updated[0]);
+    setConfirmModal({
+      title: "Hapus Video Pembelajaran",
+      message: `Apakah Anda yakin ingin menghapus video "${judul}"?`,
+      confirmLabel: "Ya, Hapus Video",
+      onConfirm: () => {
+        const updated = videos.filter((v) => v.id !== id);
+        setVideos(updated);
+        if (activeVideo.id === id && updated.length > 0) {
+          setActiveVideo(updated[0]);
+        }
+        showToast("Video berhasil dihapus!");
       }
-      showToast(`Video berhasil dihapus!`);
-    }
+    });
   };
 
   // Delete Quiz
   const handleDeleteQuiz = (id: number | string) => {
-    if (window.confirm(`Apakah Anda yakin ingin menghapus soal game kuis ini?`)) {
-      const updated = quizzes.filter((q) => q.id !== id);
-      setQuizzes(updated);
-      showToast(`Soal game kuis berhasil dihapus!`);
-    }
+    setConfirmModal({
+      title: "Hapus Soal Kuis",
+      message: "Apakah Anda yakin ingin menghapus soal game kuis ini?",
+      confirmLabel: "Ya, Hapus Soal",
+      onConfirm: () => {
+        const updated = quizzes.filter((q) => q.id !== id);
+        setQuizzes(updated);
+        showToast("Soal game kuis berhasil dihapus!");
+      }
+    });
   };
 
   // Delete CBT
   const handleDeleteLms = (id: string, judul: string) => {
-    if (window.confirm(`Apakah Anda yakin ingin menghapus paket Ujian CBT "${judul}"?`)) {
-      const updated = lmsList.filter((l) => l.id !== id);
-      setLmsList(updated);
-      showToast(`Paket Ujian CBT berhasil dihapus!`);
-    }
+    setConfirmModal({
+      title: "Hapus Paket Ujian CBT",
+      message: `Apakah Anda yakin ingin menghapus paket Ujian CBT "${judul}"?`,
+      confirmLabel: "Ya, Hapus Paket",
+      onConfirm: () => {
+        const updated = lmsList.filter((l) => l.id !== id);
+        setLmsList(updated);
+        showToast("Paket Ujian CBT berhasil dihapus!");
+      }
+    });
   };
 
   // Default Soal Generator for Class
@@ -1046,7 +1120,7 @@ export default function MediaAjarView({
   };
 
   // Edit LMS
-  const handleEditLms = (item: LmsPaket) => {
+  const handleEditLms = (item: LmsPaket, openInline = false) => {
     setEditingItemType("lms");
     setEditingLms(item);
     setFormKelas(item.kelas);
@@ -1063,10 +1137,12 @@ export default function MediaAjarView({
 
     setLmsActiveSoalTab("list");
     setLmsFilterSoalType("semua");
-    setIsInlineAddingSoal(false);
+    setIsInlineAddingSoal(openInline);
     resetLmsNewSoalDraft("pilihan_ganda");
     setLmsUploadText("");
     setLmsUploadedFileName("");
+    setLmsUploadedDrafts(null);
+    setLmsUploadWarnings([]);
     setIsEditModalOpen(true);
   };
 
@@ -1212,365 +1288,89 @@ export default function MediaAjarView({
   };
 
   const handleDeleteLmsSoal = (id: string) => {
-    if (window.confirm("Apakah Anda yakin ingin menghapus butir soal ini dari paket CBT?")) {
-      setLmsEditingSoalList((prev) => prev.filter((s) => s.id !== id));
-      showToast("Soal berhasil dihapus dari paket CBT.");
-    }
+    setConfirmModal({
+      title: "Hapus Butir Soal",
+      message: "Apakah Anda yakin ingin menghapus butir soal ini dari paket CBT?",
+      confirmLabel: "Ya, Hapus Soal",
+      onConfirm: () => {
+        setLmsEditingSoalList((prev) => prev.filter((s) => s.id !== id));
+        showToast("Soal berhasil dihapus dari paket CBT.");
+      }
+    });
   };
 
   const handleClearAllLmsSoal = () => {
-    if (window.confirm("Apakah Anda yakin ingin menghapus SELURUH soal dalam paket CBT ini?")) {
-      setLmsEditingSoalList([]);
-      showToast("Seluruh soal dalam paket telah dikosongkan.");
-    }
+    setConfirmModal({
+      title: "Kosongkan Bank Soal Paket",
+      message: "Apakah Anda yakin ingin menghapus SELURUH soal dalam paket CBT ini?",
+      confirmLabel: "Ya, Hapus Semua",
+      onConfirm: () => {
+        setLmsEditingSoalList([]);
+        showToast("Seluruh soal dalam paket telah dikosongkan.");
+      }
+    });
   };
 
-  const handleFileUploadSoal = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUploadSoal = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setLmsUploadedFileName(file.name);
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const content = event.target?.result as string;
-      if (content) {
-        setLmsUploadText(content);
-        showToast(`Berkas ${file.name} berhasil dibaca! Klik 'Proses & Impor' untuk memasukkan.`);
+    setLmsIsParsingUpload(true);
+    setLmsUploadWarnings([]);
+    try {
+      const parsed = await parseCbtQuestionFile(file);
+      setLmsUploadText(parsed.extractedText);
+      setLmsUploadedDrafts(parsed.questions);
+      setLmsUploadWarnings(parsed.warnings);
+      if (parsed.questions.length > 0) {
+        showToast(
+          `✓ ${parsed.questions.length} butir soal terbaca dari ${file.name}! Periksa susunan lalu klik 'Proses & Impor'.`
+        );
+      } else {
+        showToast(
+          `Berkas ${file.name} dibaca, silakan periksa format teks atau sesuaikan susunan soal.`
+        );
       }
-    };
-    reader.readAsText(file);
+    } catch (err: any) {
+      setLmsUploadWarnings([
+        err?.message || `Gagal membaca berkas ${file.name}. Pastikan berkas tidak rusak atau terkunci password.`
+      ]);
+      showToast(`Gagal mengurai berkas ${file.name}.`);
+    } finally {
+      setLmsIsParsingUpload(false);
+      e.target.value = "";
+    }
   };
 
   const handleProcessUploadSoal = () => {
-    if (!lmsUploadText.trim()) {
-      showToast("Silakan pilih berkas atau tempel teks naskah soal terlebih dahulu!");
+    if (!lmsUploadText.trim() && (!lmsUploadedDrafts || lmsUploadedDrafts.length === 0)) {
+      showToast("Silakan pilih berkas Word/PDF atau tempel teks naskah soal terlebih dahulu!");
       return;
     }
 
-    try {
-      if (lmsUploadText.trim().startsWith("[") || lmsUploadText.trim().startsWith("{")) {
-        const parsed = JSON.parse(lmsUploadText);
-        const items = Array.isArray(parsed) ? parsed : [parsed];
-        const allowedTypes: SharedMediaSoalType[] = [
-          "pilihan_ganda",
-          "pilihan_ganda_kompleks",
-          "benar_salah",
-          "menjodohkan",
-          "isian_singkat",
-          "essay"
-        ];
-        const newItems: LmsSoalItem[] = items.map((item, idx) => {
-          const rawTipe = item.tipe === "esai" ? "essay" : item.tipe;
-          const tipe: SharedMediaSoalType = allowedTypes.includes(rawTipe) ? rawTipe : "pilihan_ganda";
-          return {
-            id: "imp-" + Date.now() + "-" + idx,
-            tipe,
-            pertanyaan: item.pertanyaan || item.soal || `Soal ${idx + 1}`,
-            pilihan: Array.isArray(item.pilihan) ? item.pilihan : ["Opsi A", "Opsi B", "Opsi C", "Opsi D"],
-            kunci: typeof item.kunci === "number" ? item.kunci : 0,
-            kunciKompleks: Array.isArray(item.kunciKompleks) ? item.kunciKompleks : undefined,
-            kunciBenarSalah:
-              item.kunciBenarSalah === "SALAH" || item.kunciBenarSalah === "BENAR"
-                ? item.kunciBenarSalah
-                : undefined,
-            pasanganJodoh: Array.isArray(item.pasanganJodoh) ? item.pasanganJodoh : undefined,
-            kunciIsian: Array.isArray(item.kunciIsian)
-              ? item.kunciIsian
-              : item.kunciIsian
-              ? String(item.kunciIsian)
-                  .split("|")
-                  .map((v: string) => v.trim())
-                  .filter(Boolean)
-              : undefined,
-            kunciEssay: item.kunciEssay || item.jawaban || "",
-            pembahasan: item.pembahasan || item.dalil || "",
-            bobotNilai: item.bobotNilai || 20,
-            gambarUrl: item.gambarUrl || undefined,
-            dalilArab: item.dalilArab || undefined,
-            dalilTerjemahan: item.dalilTerjemahan || undefined
-          };
-        });
-        setLmsEditingSoalList([...lmsEditingSoalList, ...newItems]);
-        showToast(`✓ Berhasil mengimpor ${newItems.length} butir soal dari JSON!`);
-        setLmsActiveSoalTab("list");
-        return;
-      }
-    } catch {
-      // Fallback to text parsing
-    }
+    const draftsToImport =
+      lmsUploadedDrafts && lmsUploadedDrafts.length > 0
+        ? lmsUploadedDrafts
+        : parseCbtQuestionText(lmsUploadText);
 
-    const lines = lmsUploadText.split("\n").map((l) => l.trim()).filter(Boolean);
-    const parsedItems: LmsSoalItem[] = [];
-    let currentSoal: Partial<LmsSoalItem> | null = null;
-    let currentOptions: string[] = [];
-
-    const flushCurrent = () => {
-      if (currentSoal && currentSoal.pertanyaan) {
-        const tipe = currentSoal.tipe || "pilihan_ganda";
-        if (tipe === "essay") {
-          parsedItems.push({
-            id: "imp-ess-" + Date.now() + "-" + parsedItems.length,
-            tipe: "essay",
-            pertanyaan: currentSoal.pertanyaan,
-            kunciEssay: currentSoal.kunciEssay || "Kunci uraian pedoman penskoran.",
-            pembahasan: currentSoal.pembahasan || "",
-            bobotNilai: 20
-          });
-        } else if (tipe === "benar_salah") {
-          parsedItems.push({
-            id: "imp-bs-" + Date.now() + "-" + parsedItems.length,
-            tipe: "benar_salah",
-            pertanyaan: currentSoal.pertanyaan,
-            kunciBenarSalah: currentSoal.kunciBenarSalah || "BENAR",
-            pembahasan: currentSoal.pembahasan || ""
-          });
-        } else if (tipe === "isian_singkat") {
-          parsedItems.push({
-            id: "imp-is-" + Date.now() + "-" + parsedItems.length,
-            tipe: "isian_singkat",
-            pertanyaan: currentSoal.pertanyaan,
-            kunciIsian: currentSoal.kunciIsian || ["-"],
-            pembahasan: currentSoal.pembahasan || ""
-          });
-        } else {
-          parsedItems.push({
-            id: "imp-pg-" + Date.now() + "-" + parsedItems.length,
-            tipe,
-            pertanyaan: currentSoal.pertanyaan,
-            pilihan: currentOptions.length >= 2 ? currentOptions : ["Opsi A", "Opsi B", "Opsi C", "Opsi D"],
-            kunci: currentSoal.kunci ?? 0,
-            kunciKompleks: currentSoal.kunciKompleks,
-            pembahasan: currentSoal.pembahasan || ""
-          });
-        }
-      }
-      currentSoal = null;
-      currentOptions = [];
-    };
-
-    for (const line of lines) {
-      const upper = line.toUpperCase();
-      if (upper.includes("[ESSAY]") || upper.includes("[URAIAN]")) {
-        flushCurrent();
-        currentSoal = { tipe: "essay", pertanyaan: line.replace(/\[ESSAY\]|\[URAIAN\]/gi, "").trim() };
-      } else if (upper.includes("[BENAR_SALAH]") || upper.includes("[BENAR/SALAH]")) {
-        flushCurrent();
-        currentSoal = { tipe: "benar_salah", pertanyaan: line.replace(/\[BENAR_SALAH\]|\[BENAR\/SALAH\]/gi, "").trim() };
-      } else if (upper.includes("[ISIAN]")) {
-        flushCurrent();
-        currentSoal = { tipe: "isian_singkat", pertanyaan: line.replace(/\[ISIAN\]/gi, "").trim() };
-      } else if (upper.includes("[PG_KOMPLEKS]")) {
-        flushCurrent();
-        currentSoal = { tipe: "pilihan_ganda_kompleks", pertanyaan: line.replace(/\[PG_KOMPLEKS\]/gi, "").trim() };
-      } else if (/^\d+[\.\)]\s*/.test(line)) {
-        flushCurrent();
-        currentSoal = {
-          tipe: "pilihan_ganda",
-          pertanyaan: line.replace(/^\d+[\.\)]\s*/, "").trim()
-        };
-      } else if (/^[A-Ea-e][\.\)]\s*/.test(line)) {
-        const optText = line.replace(/^[A-Ea-e][\.\)]\s*/, "").trim();
-        currentOptions.push(optText);
-      } else if (upper.startsWith("KUNCI:") || upper.startsWith("JAWABAN:")) {
-        const rawVal = line.replace(/^(KUNCI|JAWABAN):\s*/i, "").trim();
-        const val = rawVal.toUpperCase();
-        if (currentSoal?.tipe === "essay") {
-          currentSoal.kunciEssay = rawVal;
-        } else if (currentSoal?.tipe === "benar_salah") {
-          currentSoal.kunciBenarSalah = val.includes("SALAH") ? "SALAH" : "BENAR";
-        } else if (currentSoal?.tipe === "isian_singkat") {
-          currentSoal.kunciIsian = rawVal
-            .split("|")
-            .map((v) => v.trim())
-            .filter(Boolean);
-        } else if (currentSoal?.tipe === "pilihan_ganda_kompleks") {
-          const mapKey: Record<string, number> = { A: 0, B: 1, C: 2, D: 3, E: 4 };
-          currentSoal.kunciKompleks = val
-            .split(/[,;\s]+/)
-            .map((c) => mapKey[c])
-            .filter((n) => typeof n === "number");
-        } else {
-          const mapKey: Record<string, number> = { A: 0, B: 1, C: 2, D: 3, E: 4 };
-          currentSoal = { ...currentSoal, kunci: mapKey[val] ?? 0 };
-        }
-      } else if (upper.startsWith("PEMBAHASAN:")) {
-        const exp = line.replace(/^PEMBAHASAN:\s*/i, "").trim();
-        currentSoal = { ...currentSoal, pembahasan: exp };
-      } else if (currentSoal) {
-        currentSoal.pertanyaan = (currentSoal.pertanyaan ? currentSoal.pertanyaan + " " : "") + line;
-      }
-    }
-    flushCurrent();
-
-    if (parsedItems.length > 0) {
-      setLmsEditingSoalList([...lmsEditingSoalList, ...parsedItems]);
-      showToast(`✓ Berhasil mengimpor ${parsedItems.length} butir soal ke paket CBT!`);
+    if (draftsToImport.length > 0) {
+      const converted = draftsToLmsSoalItems(draftsToImport) as LmsSoalItem[];
+      setLmsEditingSoalList((prev) => [...prev, ...converted]);
+      showToast(`✓ Berhasil mengimpor ${converted.length} butir soal dengan susunan lengkap ke paket CBT!`);
       setLmsActiveSoalTab("list");
       setLmsUploadText("");
       setLmsUploadedFileName("");
+      setLmsUploadedDrafts(null);
+      setLmsUploadWarnings([]);
     } else {
-      showToast("Format teks tidak terdeteksi. Gunakan format '1. Pertanyaan ... A. ... Kunci: A' atau tag [ESSAY] / [BENAR_SALAH] / [ISIAN].");
+      showToast(
+        "Pola soal tidak terdeteksi. Pastikan setiap soal diawali nomor (1., 2.) atau tag [ESSAY] / [BENAR_SALAH] / [MENJODOHKAN] / [ISIAN]."
+      );
     }
   };
 
-  // Retrieve dynamic curriculum questions for Wayground Game
-  const waygroundQuestions = useMemo(() => {
-    // Check if package has custom questions in soalList
-    const customPg = waygroundSelectedPaket?.soalList?.filter((s) => s.tipe === "pilihan_ganda");
-    if (customPg && customPg.length > 0) {
-      return customPg.map((s, idx) => ({
-        id: idx + 1,
-        q: s.pertanyaan,
-        options: s.pilihan && s.pilihan.length >= 2 ? s.pilihan : ["Opsi A", "Opsi B", "Opsi C", "Opsi D"],
-        key: typeof s.kunci === "number" ? s.kunci : 0,
-        dalil: s.pembahasan || "Dalil Naqli Kurikulum Merdeka",
-        exp: s.pembahasan || "Pembahasan materi terpadu."
-      }));
-    }
-
-    const k = waygroundSelectedPaket?.kelas || "7";
-    if (k === "7") {
-      return [
-        {
-          id: 1,
-          q: "Najis yang cara mensucikannya cukup dengan memercikkan air bersih ke bagian yang terkena najis adalah...",
-          options: ["Najis Mukhaffafah (Ringan)", "Najis Mutawassithah (Sedang)", "Najis Mughalladhah (Berat)", "Najis Hukmiyah"],
-          key: 0,
-          dalil: "HR. Abu Dawud & An-Nasa'i: Kencing bayi laki-laki yang belum makan makanan dipercikkan.",
-          exp: "Air kencing bayi laki-laki berusia di bawah 2 tahun yang hanya minum ASI termasuk najis mukhaffafah."
-        },
-        {
-          id: 2,
-          q: "Makna Asmaul Husna Al-Alim dalam kehidupan sehari-hari mengajarkan kita untuk...",
-          options: ["Bersikap sombong atas ilmu", "Selalu jujur karena Allah Maha Mengetahui", "Menyembunyikan kebenaran", "Merasa paling pandai di kelas"],
-          key: 1,
-          dalil: "QS. Al-Baqarah: 29: Dan Dia Maha Mengetahui segala sesuatu.",
-          exp: "Al-Alim berarti Allah Maha Mengetahui segala rahasia di langit dan bumi, menumbuhkan integritas dan kejujuran."
-        },
-        {
-          id: 3,
-          q: "Sikap muraqabah yang lahir dari pemahaman Asmaul Husna As-Sami' dan Al-Bashir adalah...",
-          options: ["Berbicara tanpa dipikirkan", "Takut berbuat maksiat walau sendirian", "Pamer ibadah di media sosial", "Menghakimi teman"],
-          key: 1,
-          dalil: "QS. Al-Hujurat: 1: Sesungguhnya Allah Maha Mendengar lagi Maha Mengetahui.",
-          exp: "Muraqabah adalah keyakinan teguh bahwa Allah senantiasa mendengar ucapan dan melihat gerak-gerik hamba-Nya."
-        },
-        {
-          id: 4,
-          q: "Alat bersuci pengganti air apabila sakit parah atau tidak ada air sama sekali adalah...",
-          options: ["Debu tanah yang suci (Tayamum)", "Kain basah bernoda", "Minyak wangi", "Air kelapa muda"],
-          key: 0,
-          dalil: "QS. Al-Maidah: 6: Maka bertayamumlah dengan debu yang baik (suci)...",
-          exp: "Tayamum merupakan rukhshah (keringanan) dari Allah SWT menggunakan debu suci."
-        },
-        {
-          id: 5,
-          q: "Hukum bersuci (thaharah) dari hadas besar sebelum melaksanakan ibadah shalat fardhu adalah...",
-          options: ["Sunnah muakkadah", "Fardhu / Wajib mutlak", "Mubah jika sempat", "Makruh bila terlambat"],
-          key: 1,
-          dalil: "QS. Al-Maidah: 6: Dan jika kamu junub maka mandilah...",
-          exp: "Suci dari hadas besar dan kecil merupakan syarat sah mutlak dalam menjalankan shalat."
-        }
-      ];
-    } else if (k === "8") {
-      return [
-        {
-          id: 1,
-          q: "Shalat sunnah yang dikerjakan ketika terjadi fenomena gerhana bulan disebut shalat...",
-          options: ["Shalat Kusuf", "Shalat Khusuf", "Shalat Istisqa", "Shalat Tarawih"],
-          key: 1,
-          dalil: "HR. Bukhari & Muslim: Sesungguhnya matahari dan bulan adalah tanda kekuasaan Allah...",
-          exp: "Kusuf untuk gerhana matahari, sedangkan Khusuf untuk gerhana bulan."
-        },
-        {
-          id: 2,
-          q: "Hukum meminum minuman keras (khamr) dan bermain judi online dalam Islam menurut QS. Al-Maidah: 90 adalah...",
-          options: ["Makruh tanzih", "Haram mutlak perbuatan setan", "Mubah jika tidak mabuk", "Boleh untuk hiburan semata"],
-          key: 1,
-          dalil: "QS. Al-Maidah: 90: Khamr, judi, berkorban untuk berhala adalah najis perbuatan setan.",
-          exp: "Khamr dan judi merusak akal budi dan memicu permusuhan antar sesama manusia."
-        },
-        {
-          id: 3,
-          q: "Shalat sunnah dua rakaat yang dianjurkan untuk memohon turunnya hujan saat kemarau berkepanjangan adalah...",
-          options: ["Shalat Istisqa", "Shalat Hajat", "Shalat Dhuha", "Shalat Tahajjud"],
-          key: 0,
-          dalil: "HR. Bukhari: Rasulullah SAW keluar ke tanah lapang lalu memohon hujan...",
-          exp: "Shalat Istisqa disertai khutbah dan anjuran memperbanyak istighfar kepada Allah SWT."
-        },
-        {
-          id: 4,
-          q: "Ciri khas pengerjaan shalat sunnah gerhana yang membedakannya dari shalat sunnah biasa adalah...",
-          options: ["Memiliki 2 kali ruku' dalam tiap rakaat", "Dikerjakan sambil berlari", "Tanpa membaca Surah Al-Fatihah", "Tidak ada sujud"],
-          key: 0,
-          dalil: "HR. Muslim: Rasulullah SAW shalat gerhana 2 rakaat dengan 4 kali ruku' dan 4 kali sujud.",
-          exp: "Setiap rakaat shalat gerhana memiliki 2 kali berdiri dan 2 kali ruku'."
-        },
-        {
-          id: 5,
-          q: "Sikap terpuji yang wajib ditunjukkan seorang muslim ketika menghadapi perselisihan adalah...",
-          options: ["Memperkeruh suasana", "Mengutamakan tabayyun dan musyawarah damai", "Membalas dengan kekerasan", "Membuat provokasi"],
-          key: 1,
-          dalil: "QS. Al-Hujurat: 9: Damaikanlah antara kedua saudaramu yang berselisih...",
-          exp: "Tabayyun (klarifikasi) mencegah fitnah dan menjaga ukhuwah islamiyah."
-        }
-      ];
-    } else {
-      return [
-        {
-          id: 1,
-          q: "Beriman kepada Hari Akhir (Hari Kiamat) menempati urutan rukun iman yang ke...",
-          options: ["Ketiga", "Keempat", "Kelima", "Keenam"],
-          key: 2,
-          dalil: "Hadis Jibril: Iman itu engkau percaya kepada Allah, Malaikat-Nya, Kitab-Nya, Rasul-Nya, Hari Akhir...",
-          exp: "Rukun Iman ke-5 adalah iman kepada Hari Akhir."
-        },
-        {
-          id: 2,
-          q: "Peristiwa dibangkitkannya seluruh manusia dari alam kubur setelah tiupan sangkakala malaikat Israfil disebut...",
-          options: ["Yaumul Ba'ats", "Yaumul Mahsyar", "Yaumul Mizan", "Yaumul Jaza'"],
-          key: 0,
-          dalil: "QS. Yasin: 51: Dan ditiuplah sangkakala, maka tiba-tiba mereka keluar dari kuburnya...",
-          exp: "Yaumul Ba'ats adalah hari kebangkitan seluruh manusia dari alam kubur."
-        },
-        {
-          id: 3,
-          q: "Waktu penyembelihan hewan qurban yang disyariatkan dalam Islam adalah...",
-          options: ["10 Dzulhijjah & hari Tasyrik (11, 12, 13 Dzulhijjah)", "Hanya pada 1 Syawal", "Sepanjang bulan Ramadhan", "Malam tahun baru Hijriyah"],
-          key: 0,
-          dalil: "HR. Ahmad: Semua hari tasyrik adalah hari penyembelihan.",
-          exp: "Penyembelihan qurban sah sejak selesai shalat Idul Adha (10 Dzulhijjah) hingga terbenam matahari 13 Dzulhijjah."
-        },
-        {
-          id: 4,
-          q: "Timbangan amal perbuatan manusia yang sangat adil di akhirat dinamakan...",
-          options: ["Shirath", "Mizan", "Mahsyar", "Hisab"],
-          key: 1,
-          dalil: "QS. Al-Anbiya: 47: Dan Kami akan meletakkan timbangan yang adil pada hari kiamat...",
-          exp: "Mizan adalah timbangan amal kebaikan dan keburukan."
-        },
-        {
-          id: 5,
-          q: "Dampak positif meyakini adanya Hari Pembalasan dalam perilaku remaja sehari-hari adalah...",
-          options: ["Bersikap malas belajar", "Menghargai waktu dan rajin beramal saleh", "Mengejar kesenangan duniawi tanpa batas", "Pesimis dan takut bergaul"],
-          key: 1,
-          dalil: "QS. Al-Zalzalah: 7: Barangsiapa mengerjakan kebaikan seberat zarrah dia akan melihatnya.",
-          exp: "Iman Hari Akhir melahirkan motivasi tinggi berbuat kebajikan dan berakhlak mulia."
-        }
-      ];
-    }
-  }, [waygroundSelectedPaket]);
-
-  const simulationSourceSoal = useMemo<LmsSoalItem[]>(() => {
-    if (waygroundSelectedPaket?.soalList && waygroundSelectedPaket.soalList.length > 0) {
-      return waygroundSelectedPaket.soalList;
-    }
-    const k = waygroundSelectedPaket?.kelas || "7";
-    return getDefaultSoalForLms(k, waygroundSelectedPaket?.materi || "Materi PAI");
-  }, [waygroundSelectedPaket]);
-
-  const simulationUnifiedQuestions = useMemo<UnifiedCbtQuestion[]>(() => {
-    return simulationSourceSoal.map((s, idx) => {
+  const mapLmsSoalToUnifiedList = (sourceSoal: LmsSoalItem[]): UnifiedCbtQuestion[] => {
+    return sourceSoal.map((s, idx) => {
       const mappedType: CbtUnifiedQuestionType = s.tipe === "essay" ? "esai" : s.tipe;
       const opts = (s.pilihan || []).map((txt, oIdx) => ({
         key: String.fromCharCode(65 + oIdx),
@@ -1593,6 +1393,9 @@ export default function MediaAjarView({
         imageUrl: s.gambarUrl || null,
         quranArabic: s.dalilArab || null,
         quranTranslation: s.dalilTerjemahan || null,
+        tableData: (s as any).tableData || null,
+        audioUrl: (s as any).audioUrl || null,
+        videoUrl: (s as any).videoUrl || null,
         options:
           mappedType === "benar_salah"
             ? [
@@ -1604,7 +1407,33 @@ export default function MediaAjarView({
         explanation: s.pembahasan || null
       };
     });
-  }, [simulationSourceSoal]);
+  };
+
+  const simulationSourceSoal = useMemo<LmsSoalItem[]>(() => {
+    if (waygroundSelectedPaket?.soalList && waygroundSelectedPaket.soalList.length > 0) {
+      return waygroundSelectedPaket.soalList;
+    }
+    const k = waygroundSelectedPaket?.kelas || "7";
+    return getDefaultSoalForLms(k, waygroundSelectedPaket?.materi || "Materi PAI");
+  }, [waygroundSelectedPaket]);
+
+  const simulationUnifiedQuestions = useMemo<UnifiedCbtQuestion[]>(
+    () => mapLmsSoalToUnifiedList(simulationSourceSoal),
+    [simulationSourceSoal]
+  );
+
+  const digitalClassSourceSoal = useMemo<LmsSoalItem[]>(() => {
+    if (activeDigitalClassPaket?.soalList && activeDigitalClassPaket.soalList.length > 0) {
+      return activeDigitalClassPaket.soalList;
+    }
+    const k = activeDigitalClassPaket?.kelas || "7";
+    return getDefaultSoalForLms(k, activeDigitalClassPaket?.materi || "Materi PAI");
+  }, [activeDigitalClassPaket]);
+
+  const digitalClassUnifiedQuestions = useMemo<UnifiedCbtQuestion[]>(
+    () => mapLmsSoalToUnifiedList(digitalClassSourceSoal),
+    [digitalClassSourceSoal]
+  );
 
   // Countdown effect for Unified CBT Simulation
   useEffect(() => {
@@ -1614,6 +1443,29 @@ export default function MediaAjarView({
     }, 1000);
     return () => window.clearInterval(timerInterval);
   }, [isWaygroundGameOpen, waygroundPhase]);
+
+  useEffect(() => {
+    if (isWaygroundGameOpen && waygroundPhase === "game" && simSecondsLeft === 0) {
+      handleFinishCbtSimulation();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [simSecondsLeft, isWaygroundGameOpen, waygroundPhase]);
+
+  // Countdown effect for Ruang Belajar CBT Preview
+  useEffect(() => {
+    if (!isDigitalClassOpen || digitalClassActiveTab !== "kuis" || dcFinished) return;
+    const timerInterval = window.setInterval(() => {
+      setDcSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timerInterval);
+  }, [isDigitalClassOpen, digitalClassActiveTab, dcFinished]);
+
+  useEffect(() => {
+    if (isDigitalClassOpen && digitalClassActiveTab === "kuis" && !dcFinished && dcSecondsLeft === 0) {
+      handleFinishDigitalClassCbt();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dcSecondsLeft, isDigitalClassOpen, digitalClassActiveTab, dcFinished]);
 
   // CBT Simulation Actions
   const handleStartLiveGame = (paket?: LmsPaket, customPin?: string) => {
@@ -1637,7 +1489,12 @@ export default function MediaAjarView({
 
   const handleJoinGamePin = () => {
     const cleanPin = gamePinInput.trim() || "842 109";
-    const matchedPaket = lmsList.find((l) => l.kelas === "7") || lmsList[0] || INITIAL_LMS[0];
+    const matchedPaket =
+      (selectedKelas !== "SEMUA"
+        ? lmsList.find((l) => l.kelas === selectedKelas)
+        : undefined) ||
+      lmsList[0] ||
+      INITIAL_LMS[0];
     handleStartLiveGame(matchedPaket, cleanPin);
     setGamePinInput("");
   };
@@ -1675,7 +1532,11 @@ export default function MediaAjarView({
         const pairs = s.pasanganJodoh || [];
         if (
           pairs.length > 0 &&
-          pairs.every((p) => String(ans?.pairs?.[p.id] || "").trim() === p.kanan.trim())
+          pairs.every(
+            (p) =>
+              String(ans?.pairs?.[p.id] || "").trim().toLowerCase() ===
+              p.kanan.trim().toLowerCase()
+          )
         ) {
           correct++;
         }
@@ -1720,7 +1581,10 @@ export default function MediaAjarView({
       bobotNilai: s.bobotNilai,
       gambarUrl: s.gambarUrl,
       dalilArab: s.dalilArab,
-      dalilTerjemahan: s.dalilTerjemahan
+      dalilTerjemahan: s.dalilTerjemahan,
+      tableData: (s as any).tableData,
+      audioUrl: (s as any).audioUrl,
+      videoUrl: (s as any).videoUrl
     }));
   };
 
@@ -1793,7 +1657,7 @@ export default function MediaAjarView({
   const handleConfirmShareToSiswa = (e: React.FormEvent) => {
     e.preventDefault();
     if (!shareDraftJudul.trim()) {
-      alert("Harap isi judul tugas/media ajar!");
+      showToast("Harap isi judul tugas/media ajar terlebih dahulu!");
       return;
     }
 
@@ -1844,11 +1708,19 @@ export default function MediaAjarView({
   };
 
   const handleUnshareFromSiswa = (id: string, judul: string) => {
-    if (window.confirm(`Tarik/hapus "${judul}" dari Dashboard Siswa?`)) {
-      const updated = SharedMediaAjarStorage.unshareItem(id);
-      setSharedToSiswaList(updated);
-      showToast(`Media "${judul}" ditarik dari Dashboard Siswa.`);
-    }
+    setConfirmModal({
+      title: "Tarik Media dari Dashboard Siswa",
+      message: `Tarik/hapus "${judul}" dari Dashboard Siswa?`,
+      confirmLabel: "Ya, Tarik Media",
+      onConfirm: () => {
+        const updated = SharedMediaAjarStorage.unshareItem(id);
+        setSharedToSiswaList(updated);
+        if (selectedMonitorMediaId === id) {
+          setSelectedMonitorMediaId(updated[0]?.id || "");
+        }
+        showToast(`Media "${judul}" ditarik dari Dashboard Siswa.`);
+      }
+    });
   };
 
   const handleOpenAssignPr = (paket: LmsPaket) => {
@@ -1889,11 +1761,70 @@ export default function MediaAjarView({
   };
 
   const handleOpenDigitalClass = (paket: LmsPaket) => {
+    const count =
+      paket.soalList && paket.soalList.length > 0
+        ? paket.soalList.length
+        : getDefaultSoalForLms(paket.kelas, paket.materi).length;
     setActiveDigitalClassPaket(paket);
     setDigitalClassActiveTab("modul");
-    setDigitalClassQuizAnswers({});
-    setDigitalClassQuizSubmitted(false);
+    setDcCurrentIdx(0);
+    setDcAnswersMap({});
+    setDcFlaggedSet(new Set());
+    setDcFinished(false);
+    setDcCorrectCount(0);
+    setDcGradableCount(0);
+    setDcSecondsLeft(Math.max(5, Math.ceil((count * 90) / 60)) * 60);
     setIsDigitalClassOpen(true);
+  };
+
+  const handleFinishDigitalClassCbt = () => {
+    let correct = 0;
+    let gradable = 0;
+    digitalClassSourceSoal.forEach((s) => {
+      const ans = dcAnswersMap[s.id];
+      if (s.tipe === "pilihan_ganda") {
+        gradable++;
+        const expectedLetter = String.fromCharCode(65 + (typeof s.kunci === "number" ? s.kunci : 0));
+        if (ans?.value === expectedLetter) correct++;
+      } else if (s.tipe === "pilihan_ganda_kompleks") {
+        gradable++;
+        const expectedKeys = (s.kunciKompleks || []).map((k) => String.fromCharCode(65 + k)).sort();
+        const pickedKeys = Array.isArray(ans?.values) ? [...ans.values].sort() : [];
+        if (expectedKeys.length > 0 && JSON.stringify(expectedKeys) === JSON.stringify(pickedKeys)) {
+          correct++;
+        }
+      } else if (s.tipe === "benar_salah") {
+        gradable++;
+        if (ans?.value && ans.value === (s.kunciBenarSalah || "BENAR")) correct++;
+      } else if (s.tipe === "menjodohkan") {
+        gradable++;
+        const pairs = s.pasanganJodoh || [];
+        if (
+          pairs.length > 0 &&
+          pairs.every(
+            (p) =>
+              String(ans?.pairs?.[p.id] || "").trim().toLowerCase() ===
+              p.kanan.trim().toLowerCase()
+          )
+        ) {
+          correct++;
+        }
+      } else if (s.tipe === "isian_singkat") {
+        gradable++;
+        const userTxt = String(ans?.text || "").trim().toLowerCase();
+        const keys = (Array.isArray(s.kunciIsian)
+          ? s.kunciIsian
+          : String(s.kunciIsian || "").split("|")
+        )
+          .map((k) => k.trim().toLowerCase())
+          .filter(Boolean);
+        if (userTxt && keys.includes(userTxt)) correct++;
+      }
+    });
+    setDcCorrectCount(correct);
+    setDcGradableCount(gradable);
+    setDcFinished(true);
+    showToast(`Evaluasi CBT selesai! Skor sementara: ${correct} / ${Math.max(1, gradable)} benar.`);
   };
 
   // ==================== AI GENERATOR ENGINE ====================
@@ -1969,6 +1900,7 @@ export default function MediaAjarView({
 
       // 3. Create AI CBT
       if (aiMediaType === "semua" || aiMediaType === "lms") {
+        const defaultAiSoal = getDefaultSoalForLms(aiKelas, topic);
         const generatedLms: LmsPaket = {
           id: `ai-lms-${timestamp}`,
           kelas: aiKelas,
@@ -1977,9 +1909,10 @@ export default function MediaAjarView({
           materi: topic,
           deskripsi: `Paket Ujian Berbasis Komputer (CBT) Kurikulum Merdeka PAI Kelas ${aiKelas} SMP semester ${aiSemester}.`,
           videoCount: 2,
-          kuisCount: 5,
+          kuisCount: defaultAiSoal.length,
           status: "Aktif",
-          isCustom: true
+          isCustom: true,
+          soalList: defaultAiSoal
         };
         setLmsList((prev) => [generatedLms, ...prev]);
       }
@@ -2028,7 +1961,7 @@ export default function MediaAjarView({
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed top-20 right-4 z-50 p-4 bg-emerald-950 text-amber-300 rounded-2xl shadow-2xl border-2 border-amber-400 flex items-center gap-3 animate-fadeIn">
+        <div className="fixed top-20 right-4 z-[80] p-4 bg-emerald-950 text-amber-300 rounded-2xl shadow-2xl border-2 border-amber-400 flex items-center gap-3 animate-fadeIn">
           <CheckCircle2 className="w-5 h-5 text-amber-400 shrink-0" />
           <span className="text-xs sm:text-sm font-black">{toastMessage}</span>
         </div>
@@ -2877,8 +2810,7 @@ export default function MediaAjarView({
                 type="button"
                 onClick={() => {
                   const url = `${window.location.origin}/cbt/pai?sekolah=UPT_SMPN_2_REBANG_TANGKAS`;
-                  navigator.clipboard.writeText(url);
-                  showToast("Tautan Ujian CBT PAI berhasil disalin ke clipboard!");
+                  copyTextSafely(url, "Tautan Ujian CBT PAI berhasil disalin ke clipboard!");
                 }}
                 className="px-3.5 py-2 bg-purple-50 hover:bg-purple-100 text-[#46178f] border border-purple-200 font-semibold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
               >
@@ -3012,8 +2944,7 @@ export default function MediaAjarView({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            handleEditLms(item);
-                            setIsInlineAddingSoal(true);
+                            handleEditLms(item, true);
                           }}
                           className="px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 font-bold text-xs transition cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0"
                           title="Kelola & Tambah Soal CBT"
@@ -3283,8 +3214,10 @@ export default function MediaAjarView({
                     <button
                       type="button"
                       onClick={() => {
-                        navigator.clipboard.writeText(waygroundGamePin.replace(/\s+/g, ""));
-                        showToast(`Kode Token CBT ${waygroundGamePin} berhasil disalin!`);
+                        copyTextSafely(
+                          waygroundGamePin.replace(/\s+/g, ""),
+                          `Kode Token CBT ${waygroundGamePin} berhasil disalin!`
+                        );
                       }}
                       className="px-4 py-2 bg-purple-900/80 hover:bg-purple-800 text-purple-200 border border-purple-400/40 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
                     >
@@ -3295,8 +3228,7 @@ export default function MediaAjarView({
                       type="button"
                       onClick={() => {
                         const link = `${window.location.origin}/cbt/join?token=${waygroundGamePin.replace(/\s+/g, "")}`;
-                        navigator.clipboard.writeText(link);
-                        showToast("Tautan langsung ruang ujian CBT berhasil disalin!");
+                        copyTextSafely(link, "Tautan langsung ruang ujian CBT berhasil disalin!");
                       }}
                       className="px-4 py-2 bg-purple-900/80 hover:bg-purple-800 text-purple-200 border border-purple-400/40 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
                     >
@@ -3544,8 +3476,7 @@ export default function MediaAjarView({
                     type="button"
                     onClick={() => {
                       const link = `${window.location.origin}/cbt/ujian?paket=${assignPrPaket?.id}&kls=${assignPrKelas}`;
-                      navigator.clipboard.writeText(link);
-                      showToast("Tautan ujian CBT berhasil disalin!");
+                      copyTextSafely(link, "Tautan ujian CBT berhasil disalin!");
                     }}
                     className="px-3.5 py-2 bg-purple-50 hover:bg-purple-100 text-[#46178f] font-bold text-xs rounded-xl border border-purple-200 shrink-0 flex items-center gap-1 transition"
                   >
@@ -3581,8 +3512,12 @@ export default function MediaAjarView({
       {/* MODAL PREVIEW RUANG UJIAN CBT PAI                         */}
       {/* ========================================================= */}
       {isDigitalClassOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto animate-fadeIn">
-          <div className="bg-white rounded-3xl max-w-3xl w-full p-5 sm:p-7 shadow-2xl border border-purple-200 space-y-5 my-6 max-h-[90vh] flex flex-col justify-between">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto animate-fadeIn">
+          <div
+            className={`bg-white rounded-3xl ${
+              digitalClassActiveTab === "kuis" ? "max-w-7xl" : "max-w-3xl"
+            } w-full p-4 sm:p-6 shadow-2xl border border-purple-200 space-y-4 my-4 max-h-[94vh] flex flex-col justify-between transition-all`}
+          >
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 shrink-0">
               <div className="flex items-center gap-3">
@@ -3704,85 +3639,92 @@ export default function MediaAjarView({
                 );
               })()}
 
-              {/* TAB 3: EVALUASI CEPAT FORMATIF */}
+              {/* TAB 3: LATIHAN SOAL CBT (TAMPILAN TERPADU IDENTIK GURU & SISWA) */}
               {digitalClassActiveTab === "kuis" && (
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                    <span className="text-xs font-bold text-slate-700">
-                      Uji Pemahaman Mandiri (3 Soal Pilihan Ganda):
-                    </span>
-                    {digitalClassQuizSubmitted && (
-                      <span className="text-xs font-black px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800">
-                        ✓ Terverifikasi Selesai
-                      </span>
-                    )}
-                  </div>
-
-                  {waygroundQuestions.slice(0, 3).map((qItem, idx) => (
-                    <div key={idx} className="p-4 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-2.5">
-                      <div className="flex items-start gap-2">
-                        <span className="w-5 h-5 rounded-full bg-[#46178f] text-white text-[11px] font-black flex items-center justify-center shrink-0 mt-0.5">
-                          {idx + 1}
-                        </span>
-                        <p className="text-xs font-bold text-slate-900 leading-snug">{qItem.q}</p>
+                <div className="space-y-3">
+                  {dcFinished ? (
+                    <div className="p-6 sm:p-8 rounded-2xl bg-gradient-to-br from-sky-50 to-indigo-50 border border-sky-200 text-center space-y-4">
+                      <div className="w-14 h-14 mx-auto rounded-2xl bg-[#0c56c8] text-white flex items-center justify-center shadow-md">
+                        <Award className="w-8 h-8" />
                       </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 pl-7">
-                        {qItem.options.map((opt, optIdx) => {
-                          const isPicked = digitalClassQuizAnswers[idx] === optIdx;
-                          const isCorrect = optIdx === qItem.key;
-                          let optStyle = "bg-white border-slate-200 text-slate-700 hover:bg-purple-50";
-
-                          if (digitalClassQuizSubmitted) {
-                            if (isCorrect) optStyle = "bg-emerald-100 border-emerald-400 text-emerald-950 font-black";
-                            else if (isPicked && !isCorrect) optStyle = "bg-rose-100 border-rose-300 text-rose-900";
-                            else optStyle = "bg-slate-100 border-slate-200 opacity-60 text-slate-500";
-                          } else if (isPicked) {
-                            optStyle = "bg-purple-100 border-[#46178f] text-[#46178f] font-black shadow-xs";
-                          }
-
-                          return (
-                            <button
-                              key={optIdx}
-                              type="button"
-                              disabled={digitalClassQuizSubmitted}
-                              onClick={() => setDigitalClassQuizAnswers({ ...digitalClassQuizAnswers, [idx]: optIdx })}
-                              className={`p-2.5 rounded-xl text-xs text-left border transition cursor-pointer ${optStyle}`}
-                            >
-                              <span className="font-mono font-bold mr-1.5">{String.fromCharCode(65 + optIdx)}.</span>
-                              <span>{opt}</span>
-                            </button>
-                          );
-                        })}
+                      <div className="space-y-1">
+                        <h4 className="text-lg font-black text-slate-900">
+                          Pratinjau Ujian CBT Selesai
+                        </h4>
+                        <p className="text-xs text-slate-600">
+                          Hasil uji coba ({digitalClassSourceSoal.length} total soal):{" "}
+                          <strong className="text-[#0c56c8]">
+                            {dcCorrectCount} / {Math.max(1, dcGradableCount)}
+                          </strong>{" "}
+                          soal otomatis terjawab benar (
+                          {Math.round((dcCorrectCount / Math.max(1, dcGradableCount)) * 100)}%).
+                        </p>
+                      </div>
+                      <div className="flex items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDcCurrentIdx(0);
+                            setDcAnswersMap({});
+                            setDcFlaggedSet(new Set());
+                            setDcFinished(false);
+                            setDcSecondsLeft(
+                              Math.max(5, Math.ceil((digitalClassUnifiedQuestions.length * 90) / 60)) * 60
+                            );
+                          }}
+                          className="px-4 py-2 bg-[#0c56c8] hover:bg-[#09439e] text-white font-bold text-xs rounded-xl shadow-sm transition cursor-pointer flex items-center gap-1.5"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Ulangi Pratinjau Soal</span>
+                        </button>
                       </div>
                     </div>
-                  ))}
-
-                  <div className="pt-2 flex justify-end">
-                    {!digitalClassQuizSubmitted ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDigitalClassQuizSubmitted(true);
-                          showToast("Jawaban berhasil dinilai! Skor evaluasi tersimpan di sesi kelas.");
-                        }}
-                        className="px-5 py-2.5 bg-[#46178f] hover:bg-[#5a2ea6] text-white font-bold text-xs rounded-xl shadow-md transition cursor-pointer"
-                      >
-                        Periksa Jawaban Kuis
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDigitalClassQuizSubmitted(false);
-                          setDigitalClassQuizAnswers({});
-                        }}
-                        className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-xs rounded-xl transition cursor-pointer"
-                      >
-                        Reset & Coba Lagi
-                      </button>
-                    )}
-                  </div>
+                  ) : (
+                    <CbtExamWorkspace
+                      schoolName={namaSekolah || "UPT SMPN 2 Rebang Tangkas"}
+                      examTitle={activeDigitalClassPaket?.judul || "Paket Ujian CBT PAI"}
+                      materiTitle={activeDigitalClassPaket?.materi || "Materi PAI SMP"}
+                      studentName={`Pratinjau Guru (${guruNama})`}
+                      className={`Kelas ${activeDigitalClassPaket?.kelas || "7"} SMP`}
+                      subjectName="PAI"
+                      durationMinutes={Math.max(
+                        5,
+                        Math.ceil((digitalClassUnifiedQuestions.length * 90) / 60)
+                      )}
+                      secondsLeft={dcSecondsLeft}
+                      questions={digitalClassUnifiedQuestions}
+                      visibleQuestions={digitalClassUnifiedQuestions.slice(
+                        dcCurrentIdx,
+                        dcCurrentIdx + 1
+                      )}
+                      currentIndex={dcCurrentIdx}
+                      answersMap={dcAnswersMap}
+                      flaggedSet={dcFlaggedSet}
+                      onSelectIndex={(idx) => setDcCurrentIdx(idx)}
+                      onPrev={() => setDcCurrentIdx((p) => Math.max(0, p - 1))}
+                      onNext={() =>
+                        setDcCurrentIdx((p) =>
+                          Math.min(Math.max(0, digitalClassUnifiedQuestions.length - 1), p + 1)
+                        )
+                      }
+                      onAnswerChange={(qId, ans) =>
+                        setDcAnswersMap((prev) => ({ ...prev, [qId]: ans }))
+                      }
+                      onToggleFlag={(qId) =>
+                        setDcFlaggedSet((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(qId)) next.delete(qId);
+                          else next.add(qId);
+                          return next;
+                        })
+                      }
+                      onFinishClick={handleFinishDigitalClassCbt}
+                      onExit={() => setIsDigitalClassOpen(false)}
+                      exitLabel="Tutup Ruang"
+                      syncStatus="simulation"
+                      showExplanationImmediately={true}
+                    />
+                  )}
                 </div>
               )}
 
@@ -3814,8 +3756,7 @@ export default function MediaAjarView({
                   type="button"
                   onClick={() => {
                     const url = `${window.location.origin}/cbt/ruang?id=${activeDigitalClassPaket?.id}`;
-                    navigator.clipboard.writeText(url);
-                    showToast("Tautan ruang CBT berhasil disalin!");
+                    copyTextSafely(url, "Tautan ruang CBT berhasil disalin!");
                   }}
                   className="px-3.5 py-2 bg-purple-50 hover:bg-purple-100 text-[#46178f] border border-purple-200 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer"
                 >
@@ -3866,8 +3807,9 @@ export default function MediaAjarView({
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setIsUploadModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 text-lg p-1"
+                className="text-slate-400 hover:text-slate-600 text-lg p-1 cursor-pointer"
               >
                 ✕
               </button>
@@ -4147,8 +4089,9 @@ export default function MediaAjarView({
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setIsEditModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 text-lg p-1"
+                className="text-slate-400 hover:text-slate-600 text-lg p-1 cursor-pointer"
               >
                 ✕
               </button>
@@ -4902,6 +4845,16 @@ export default function MediaAjarView({
                                           + Gambar
                                         </span>
                                       )}
+                                      {soal.tableData && soal.tableData.headers?.length > 0 && (
+                                        <span className="text-[10px] text-indigo-800 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded font-semibold">
+                                          + Tabel
+                                        </span>
+                                      )}
+                                      {soal.dalilArab && (
+                                        <span className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded font-semibold">
+                                          + Dalil Arab
+                                        </span>
+                                      )}
                                       {soal.bobotNilai && (
                                         <span className="text-[10px] text-slate-500 font-semibold bg-white px-2 py-0.5 rounded border border-slate-200">
                                           Bobot: {soal.bobotNilai} Poin
@@ -4922,7 +4875,57 @@ export default function MediaAjarView({
                                     </button>
                                   </div>
 
-                                  <p className="text-xs font-extrabold text-slate-900 pl-8 leading-snug">
+                                  {soal.dalilArab && (
+                                    <div className="ml-8 p-2.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-1">
+                                      <p className="text-base font-serif text-right text-slate-900" dir="rtl">
+                                        {soal.dalilArab}
+                                      </p>
+                                      {soal.dalilTerjemahan && (
+                                        <p className="text-[11px] italic text-slate-600">
+                                          "{soal.dalilTerjemahan}"
+                                        </p>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {soal.gambarUrl && (
+                                    <div className="pl-8">
+                                      <img
+                                        src={soal.gambarUrl}
+                                        alt="Ilustrasi soal"
+                                        className="max-h-36 rounded-xl border border-slate-200 object-contain bg-white"
+                                      />
+                                    </div>
+                                  )}
+
+                                  {soal.tableData && soal.tableData.headers?.length > 0 && (
+                                    <div className="pl-8 overflow-x-auto">
+                                      <table className="w-full text-[11px] border-collapse rounded-lg overflow-hidden border border-slate-200 bg-white">
+                                        <thead>
+                                          <tr className="bg-sky-50 text-sky-900">
+                                            {soal.tableData.headers.map((h, hIdx) => (
+                                              <th key={hIdx} className="px-2 py-1 text-left font-bold border border-slate-200">
+                                                {h}
+                                              </th>
+                                            ))}
+                                          </tr>
+                                        </thead>
+                                        <tbody>
+                                          {soal.tableData.rows.map((row, rIdx) => (
+                                            <tr key={rIdx}>
+                                              {row.map((cell, cIdx) => (
+                                                <td key={cIdx} className="px-2 py-1 border border-slate-200 text-slate-700">
+                                                  {cell}
+                                                </td>
+                                              ))}
+                                            </tr>
+                                          ))}
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                  )}
+
+                                  <p className="text-xs font-extrabold text-slate-900 pl-8 leading-snug whitespace-pre-wrap">
                                     {soal.pertanyaan}
                                   </p>
 
@@ -5099,27 +5102,28 @@ export default function MediaAjarView({
                       </div>
                     )}
 
-                    {/* TAB 3: UPLOAD / IMPORT BERKAS SOAL */}
+                    {/* TAB 3: UPLOAD / IMPORT BERKAS SOAL WORD, PDF & TEKS */}
                     {lmsActiveSoalTab === "upload" && (
                       <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3.5">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200">
                           <div>
                             <span className="text-xs font-black text-slate-900 block">
-                              Upload Berkas Soal atau Tempel Naskah
+                              Upload Berkas Soal (Word / PDF / Teks)
                             </span>
                             <p className="text-[11px] text-slate-500">
-                              Mendukung .txt, JSON, CSV — termasuk tag [ESSAY], [BENAR_SALAH], [ISIAN], dan [PG_KOMPLEKS].
+                              Mendukung Microsoft Word (.docx, .doc), PDF (.pdf), .txt, JSON, &amp; CSV — otomatis menyesuaikan 6 tipe soal, gambar, tabel, dalil Arab, dan kunci jawaban.
                             </p>
                           </div>
 
                           <div className="flex items-center gap-2 flex-wrap">
-                            <label className="px-3.5 py-2 bg-white hover:bg-purple-50 text-[#46178f] border border-purple-300 font-bold text-xs rounded-xl flex items-center gap-1.5 cursor-pointer shadow-2xs">
+                            <label className="px-3.5 py-2 bg-white hover:bg-purple-50 text-[#46178f] border border-purple-300 font-bold text-xs rounded-xl flex items-center gap-1.5 cursor-pointer shadow-2xs whitespace-nowrap">
                               <FileUp className="w-4 h-4" />
-                              <span>Pilih Berkas Soal</span>
+                              <span>{lmsIsParsingUpload ? "Membaca Berkas..." : "Pilih Word / PDF / Teks"}</span>
                               <input
                                 type="file"
-                                accept=".txt,.json,.csv,.doc,.docx"
+                                accept=".docx,.doc,.pdf,.txt,.json,.csv"
                                 className="hidden"
+                                disabled={lmsIsParsingUpload}
                                 onChange={handleFileUploadSoal}
                               />
                             </label>
@@ -5127,7 +5131,7 @@ export default function MediaAjarView({
                             <button
                               type="button"
                               onClick={() => {
-                                setLmsUploadText(`1. Siapakah malaikat yang bertugas meniup sangkakala pada hari kiamat?
+                                const sampleTxt = `1. Siapakah malaikat yang bertugas meniup sangkakala pada hari kiamat?
 A. Malaikat Jibril
 B. Malaikat Mikail
 C. Malaikat Israfil
@@ -5135,9 +5139,23 @@ D. Malaikat Izrail
 Kunci: C
 Pembahasan: QS. Yasin: 51 dan hadis shahih mengenai malaikat Israfil.
 
+[PG_KOMPLEKS]
+Pilih dua pernyataan yang termasuk hikmah beriman kepada Allah Swt.!
+A. Hati menjadi tenang
+B. Bersikap sombong atas harta
+C. Rajin beribadah dengan ikhlas
+D. Lalai melaksanakan shalat
+Kunci: A, C
+
 [BENAR_SALAH]
 Tayamum merupakan keringanan bersuci menggunakan debu suci ketika tidak ada air.
 Kunci: BENAR
+
+[MENJODOHKAN]
+Jodohkan sifat wajib Allah di sebelah kiri dengan artinya di sebelah kanan!
+Wujud -> Ada
+Qidam -> Terdahulu
+Baqa -> Kekal
 
 [ISIAN]
 Malaikat yang bertugas menyampaikan wahyu kepada para nabi adalah...
@@ -5145,10 +5163,13 @@ Kunci: Jibril
 
 [ESSAY]
 Uraikan minimal 3 manfaat beriman kepada Hari Pembalasan bagi kehidupan seorang pelajar muslim!
-Kunci: Menumbuhkan integritas, rajin beramal saleh, dan takut berbuat curang atau maksiat.`);
-                                showToast("Contoh format naskah soal berhasil dimuat ke editor!");
+Kunci: Menumbuhkan integritas, rajin beramal saleh, dan takut berbuat curang atau maksiat.`;
+                                setLmsUploadText(sampleTxt);
+                                setLmsUploadedDrafts(parseCbtQuestionText(sampleTxt));
+                                setLmsUploadWarnings([]);
+                                showToast("Contoh format lengkap 6 tipe soal berhasil dimuat!");
                               }}
-                              className="px-3 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-xs rounded-xl cursor-pointer"
+                              className="px-3 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-xs rounded-xl cursor-pointer whitespace-nowrap"
                             >
                               Isi Contoh Template
                             </button>
@@ -5156,21 +5177,108 @@ Kunci: Menumbuhkan integritas, rajin beramal saleh, dan takut berbuat curang ata
                         </div>
 
                         {lmsUploadedFileName && (
-                          <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800 flex items-center gap-2">
-                            <CheckCircle2 className="w-4 h-4" />
-                            <span>Berkas terpilih: {lmsUploadedFileName}</span>
+                          <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800 flex items-center justify-between gap-2 flex-wrap">
+                            <span className="flex items-center gap-2">
+                              <CheckCircle2 className="w-4 h-4 shrink-0" />
+                              <span>Berkas terpilih: {lmsUploadedFileName}</span>
+                            </span>
+                            {lmsUploadedDrafts && (
+                              <span className="px-2 py-0.5 rounded-lg bg-emerald-600 text-white text-[11px] font-black">
+                                {lmsUploadedDrafts.length} Soal Terdeteksi Otomatis
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {lmsUploadWarnings.length > 0 && (
+                          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+                            {lmsUploadWarnings.map((w, wIdx) => (
+                              <div key={wIdx} className="flex items-start gap-2">
+                                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                                <span>{w}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {lmsUploadedDrafts && lmsUploadedDrafts.length > 0 && (
+                          <div className="p-3 rounded-2xl bg-white border border-sky-200 space-y-2">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="text-xs font-black text-sky-900">
+                                Pratinjau Susunan Soal Otomatis ({lmsUploadedDrafts.length} Butir)
+                              </span>
+                              <span className="text-[11px] text-slate-500">
+                                Sesuaikan tipe soal bila perlu sebelum diimpor
+                              </span>
+                            </div>
+                            <div className="max-h-52 overflow-y-auto space-y-2 pr-1">
+                              {lmsUploadedDrafts.map((d, dIdx) => (
+                                <div
+                                  key={dIdx}
+                                  className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-start justify-between gap-2 text-xs"
+                                >
+                                  <div className="min-w-0 flex-1 space-y-1">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="font-black text-[#0c56c8]">#{dIdx + 1}</span>
+                                      {d.imageUrl && (
+                                        <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-bold">
+                                          Gambar
+                                        </span>
+                                      )}
+                                      {d.tableData && (
+                                        <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+                                          Tabel
+                                        </span>
+                                      )}
+                                      {d.quranArabic && (
+                                        <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                          Dalil Arab
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="font-semibold text-slate-800 line-clamp-2">
+                                      {d.questionText}
+                                    </p>
+                                  </div>
+                                  <select
+                                    value={d.type}
+                                    onChange={(e) => {
+                                      const nextType = e.target.value as ParsedCbtQuestionDraft["type"];
+                                      setLmsUploadedDrafts((prev) =>
+                                        prev
+                                          ? prev.map((item, idx) =>
+                                              idx === dIdx ? { ...item, type: nextType } : item
+                                            )
+                                          : prev
+                                      );
+                                    }}
+                                    className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700 shrink-0"
+                                  >
+                                    <option value="pilihan_ganda">Pilihan Ganda</option>
+                                    <option value="pilihan_ganda_kompleks">PG Kompleks</option>
+                                    <option value="benar_salah">Benar / Salah</option>
+                                    <option value="menjodohkan">Menjodohkan</option>
+                                    <option value="isian_singkat">Isian Singkat</option>
+                                    <option value="esai">Esai / Uraian</option>
+                                  </select>
+                                </div>
+                              ))}
+                            </div>
                           </div>
                         )}
 
                         <div>
                           <label className="text-xs font-bold text-slate-700 block mb-1">
-                            Naskah Soal:
+                            Naskah Soal (Dapat Disunting Langsung):
                           </label>
                           <textarea
                             rows={6}
                             value={lmsUploadText}
-                            onChange={(e) => setLmsUploadText(e.target.value)}
-                            placeholder={`Tempel soal di sini, contoh:\n1. Pertanyaan...\nA. Opsi A\nB. Opsi B\nKunci: A\n\n[BENAR_SALAH]\nPernyataan...\nKunci: BENAR`}
+                            onChange={(e) => {
+                              setLmsUploadText(e.target.value);
+                              setLmsUploadedDrafts(null);
+                            }}
+                            placeholder={`Pilih berkas Word (.docx/.doc) atau PDF (.pdf), atau tempel soal di sini:\n1. Pertanyaan...\nA. Opsi A\nB. Opsi B\nKunci: A`}
                             className="w-full p-3 rounded-xl border border-slate-300 text-xs font-mono bg-white focus:outline-[#46178f]"
                           />
                         </div>
@@ -5189,7 +5297,7 @@ Kunci: Menumbuhkan integritas, rajin beramal saleh, dan takut berbuat curang ata
                             className="px-5 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white font-black text-xs rounded-xl shadow-md flex items-center gap-1.5 cursor-pointer"
                           >
                             <Upload className="w-4 h-4" />
-                            <span>Proses & Impor Semua Soal ke Paket</span>
+                            <span>Proses &amp; Impor Semua Soal ke Paket</span>
                           </button>
                         </div>
                       </div>
@@ -5238,11 +5346,12 @@ Kunci: Menumbuhkan integritas, rajin beramal saleh, dan takut berbuat curang ata
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => {
                   if (!aiIsGenerating) setIsAiModalOpen(false);
                 }}
                 disabled={aiIsGenerating}
-                className="text-slate-400 hover:text-slate-600 text-lg p-1"
+                className="text-slate-400 hover:text-slate-600 text-lg p-1 cursor-pointer"
               >
                 ✕
               </button>
@@ -5359,6 +5468,7 @@ Kunci: Menumbuhkan integritas, rajin beramal saleh, dan takut berbuat curang ata
                     Batal
                   </button>
                   <button
+                    type="button"
                     onClick={handleRunAiGenerator}
                     className="px-5 py-2.5 bg-gradient-to-r from-emerald-700 via-teal-700 to-emerald-800 hover:from-emerald-600 hover:to-teal-600 text-white font-black text-xs rounded-xl shadow-lg flex items-center gap-2 cursor-pointer"
                   >
@@ -5758,6 +5868,48 @@ Kunci: Menumbuhkan integritas, rajin beramal saleh, dan takut berbuat curang ata
         onClose={() => setVideoViewerModalData(null)}
         data={videoViewerModalData}
       />
+
+      {/* iFrame-safe Confirmation Dialog Modal */}
+      {confirmModal && (
+        <div className="fixed inset-0 z-[75] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1 flex-1">
+                <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                  {confirmModal.title}
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {confirmModal.message}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setConfirmModal(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const action = confirmModal.onConfirm;
+                  setConfirmModal(null);
+                  action();
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold cursor-pointer shadow-xs"
+              >
+                {confirmModal.confirmLabel || "Ya, Lanjutkan"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

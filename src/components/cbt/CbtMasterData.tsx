@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import {
   Building2,
@@ -63,6 +63,7 @@ export default function CbtMasterData({
   >("siswa");
   const [search, setSearch] = useState("");
   const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const excelStudentRef = useRef<HTMLInputElement>(null);
 
   // School settings state
@@ -78,6 +79,23 @@ export default function CbtMasterData({
     subject_name: school?.subject_name || "Pendidikan Agama Islam",
     running_text: school?.running_text || "Guru Kreatif, Siswa Aktif",
   });
+
+  useEffect(() => {
+    if (school) {
+      setSchoolForm({
+        id: school.id || "main",
+        school_name: school.school_name || "UPT SMPN 2 Rebang Tangkas",
+        npsn: school.npsn || "",
+        address: school.address || "",
+        district: school.district || "Rebang Tangkas",
+        regency: school.regency || "Way Kanan",
+        principal_name: school.principal_name || "",
+        principal_nip: school.principal_nip || "",
+        subject_name: school.subject_name || "Pendidikan Agama Islam",
+        running_text: school.running_text || "Guru Kreatif, Siswa Aktif",
+      });
+    }
+  }, [school]);
 
   // Form states
   const [className, setClassName] = useState("");
@@ -207,7 +225,14 @@ export default function CbtMasterData({
 
         <button
           type="button"
-          onClick={() => cbtExportService.exportBackupJson(allDataBackup)}
+          onClick={() => {
+            try {
+              cbtExportService.exportBackupJson(allDataBackup);
+              setMsg({ type: "ok", text: "Backup data CBT (JSON) berhasil diunduh." });
+            } catch (err: any) {
+              setMsg({ type: "err", text: err?.message || "Gagal mengunduh backup JSON." });
+            }
+          }}
           className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold flex items-center gap-2 cursor-pointer self-start lg:self-auto"
         >
           <Database className="w-4 h-4" />
@@ -384,7 +409,14 @@ export default function CbtMasterData({
                 <button
                   type="button"
                   disabled={students.length === 0}
-                  onClick={() => cbtExportService.exportStudentsToExcel(filteredStudents)}
+                  onClick={() => {
+                    try {
+                      cbtExportService.exportStudentsToExcel(filteredStudents);
+                      setMsg({ type: "ok", text: "Data siswa berhasil diekspor ke Excel." });
+                    } catch (err: any) {
+                      setMsg({ type: "err", text: err?.message || "Gagal mengekspor data siswa." });
+                    }
+                  }}
                   className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -393,7 +425,14 @@ export default function CbtMasterData({
                 <button
                   type="button"
                   disabled={students.length === 0}
-                  onClick={() => cbtExportService.exportParticipantCardsPdf(filteredStudents, school)}
+                  onClick={() => {
+                    try {
+                      cbtExportService.exportParticipantCardsPdf(filteredStudents, school);
+                      setMsg({ type: "ok", text: "Kartu peserta PDF berhasil dibuat." });
+                    } catch (err: any) {
+                      setMsg({ type: "err", text: err?.message || "Gagal mencetak kartu peserta PDF." });
+                    }
+                  }}
                   className="px-3 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <IdCard className="w-3.5 h-3.5" />
@@ -432,16 +471,42 @@ export default function CbtMasterData({
                         <td className="p-2.5">{st.classes?.class_name || "-"}</td>
                         <td className="p-2.5">{st.gender || "L"}</td>
                         <td className="p-2.5 text-right">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await cbtSupabaseService.deleteStudent(st.id);
-                              await onRefresh();
-                            }}
-                            className="p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 rounded cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {confirmDeleteKey === `st-${st.id}` ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await cbtSupabaseService.deleteStudent(st.id);
+                                    setConfirmDeleteKey(null);
+                                    await onRefresh();
+                                    setMsg({ type: "ok", text: `Data siswa "${st.full_name}" berhasil dihapus.` });
+                                  } catch (err: any) {
+                                    setMsg({ type: "err", text: err?.message || "Gagal menghapus siswa." });
+                                  }
+                                }}
+                                className="px-2 py-1 rounded bg-red-600 text-white font-bold cursor-pointer"
+                              >
+                                Hapus
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteKey(null)}
+                                className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteKey(`st-${st.id}`)}
+                              className="p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 rounded cursor-pointer"
+                              title="Hapus Siswa"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -459,16 +524,24 @@ export default function CbtMasterData({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (!className.trim()) return;
-              await cbtSupabaseService.upsertClass({
-                class_name: className.trim(),
-                grade_level: classGrade,
-                academic_year: classYear,
-                homeroom_teacher: classHomeroom.trim() || null,
-              });
-              setClassName("");
-              setClassHomeroom("");
-              await onRefresh();
+              if (!className.trim()) {
+                setMsg({ type: "err", text: "Nama kelas wajib diisi." });
+                return;
+              }
+              try {
+                await cbtSupabaseService.upsertClass({
+                  class_name: className.trim(),
+                  grade_level: classGrade,
+                  academic_year: classYear,
+                  homeroom_teacher: classHomeroom.trim() || null,
+                });
+                setClassName("");
+                setClassHomeroom("");
+                await onRefresh();
+                setMsg({ type: "ok", text: "Data kelas berhasil disimpan." });
+              } catch (err: any) {
+                setMsg({ type: "err", text: err?.message || "Gagal menyimpan data kelas." });
+              }
             }}
             className="grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs"
           >
@@ -523,16 +596,42 @@ export default function CbtMasterData({
                     Tingkat {c.grade_level} • {c.academic_year}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await cbtSupabaseService.deleteClass(c.id);
-                    await onRefresh();
-                  }}
-                  className="p-1.5 text-red-500 cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                {confirmDeleteKey === `cls-${c.id}` ? (
+                  <div className="flex items-center gap-1 text-xs">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await cbtSupabaseService.deleteClass(c.id);
+                          setConfirmDeleteKey(null);
+                          await onRefresh();
+                          setMsg({ type: "ok", text: `Kelas "${c.class_name}" berhasil dihapus.` });
+                        } catch (err: any) {
+                          setMsg({ type: "err", text: err?.message || "Gagal menghapus kelas." });
+                        }
+                      }}
+                      className="px-2 py-1 rounded bg-red-600 text-white font-bold cursor-pointer"
+                    >
+                      Hapus
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteKey(null)}
+                      className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteKey(`cls-${c.id}`)}
+                    className="p-1.5 text-red-500 cursor-pointer"
+                    title="Hapus Kelas"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
               </div>
             ))}
           </div>
@@ -547,11 +646,20 @@ export default function CbtMasterData({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await cbtSupabaseService.upsertSubject({
-                  subject_code: subjectCode.trim() || "PAI",
-                  subject_name: subjectName.trim(),
-                });
-                await onRefresh();
+                if (!subjectName.trim()) {
+                  setMsg({ type: "err", text: "Nama mata pelajaran wajib diisi." });
+                  return;
+                }
+                try {
+                  await cbtSupabaseService.upsertSubject({
+                    subject_code: subjectCode.trim() || "PAI",
+                    subject_name: subjectName.trim(),
+                  });
+                  await onRefresh();
+                  setMsg({ type: "ok", text: "Mata pelajaran berhasil disimpan." });
+                } catch (err: any) {
+                  setMsg({ type: "err", text: err?.message || "Gagal menyimpan mata pelajaran." });
+                }
               }}
               className="flex flex-wrap gap-2 text-xs"
             >
@@ -588,10 +696,16 @@ export default function CbtMasterData({
                   <button
                     type="button"
                     onClick={async () => {
-                      await cbtSupabaseService.deleteSubject(s.id);
-                      await onRefresh();
+                      try {
+                        await cbtSupabaseService.deleteSubject(s.id);
+                        await onRefresh();
+                        setMsg({ type: "ok", text: `Mapel "${s.subject_name}" dihapus.` });
+                      } catch (err: any) {
+                        setMsg({ type: "err", text: err?.message || "Gagal menghapus mata pelajaran." });
+                      }
                     }}
                     className="text-red-500 cursor-pointer"
+                    title="Hapus Mapel"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -610,16 +724,21 @@ export default function CbtMasterData({
                   setMsg({ type: "err", text: "Tambahkan mata pelajaran terlebih dahulu lalu isi judul materi." });
                   return;
                 }
-                await cbtSupabaseService.upsertMaterial({
-                  subject_id: sid,
-                  grade_level: matGrade,
-                  semester: matSem,
-                  title: matTitle.trim(),
-                  sub_material: matSub.trim() || null,
-                });
-                setMatTitle("");
-                setMatSub("");
-                await onRefresh();
+                try {
+                  await cbtSupabaseService.upsertMaterial({
+                    subject_id: sid,
+                    grade_level: matGrade,
+                    semester: matSem,
+                    title: matTitle.trim(),
+                    sub_material: matSub.trim() || null,
+                  });
+                  setMatTitle("");
+                  setMatSub("");
+                  await onRefresh();
+                  setMsg({ type: "ok", text: "Materi pembelajaran berhasil ditambahkan." });
+                } catch (err: any) {
+                  setMsg({ type: "err", text: err?.message || "Gagal menambahkan materi." });
+                }
               }}
               className="grid grid-cols-1 sm:grid-cols-5 gap-2 text-xs"
             >
@@ -680,10 +799,16 @@ export default function CbtMasterData({
                   <button
                     type="button"
                     onClick={async () => {
-                      await cbtSupabaseService.deleteMaterial(m.id);
-                      await onRefresh();
+                      try {
+                        await cbtSupabaseService.deleteMaterial(m.id);
+                        await onRefresh();
+                        setMsg({ type: "ok", text: `Materi "${m.title}" berhasil dihapus.` });
+                      } catch (err: any) {
+                        setMsg({ type: "err", text: err?.message || "Gagal menghapus materi." });
+                      }
                     }}
                     className="text-red-500 cursor-pointer"
+                    title="Hapus Materi"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -700,14 +825,22 @@ export default function CbtMasterData({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (!yearName.trim()) return;
-              await cbtSupabaseService.upsertAcademicYear({
-                year_name: yearName.trim(),
-                semester: yearSem,
-                is_active: true,
-              });
-              setYearName("");
-              await onRefresh();
+              if (!yearName.trim()) {
+                setMsg({ type: "err", text: "Tahun pelajaran wajib diisi." });
+                return;
+              }
+              try {
+                await cbtSupabaseService.upsertAcademicYear({
+                  year_name: yearName.trim(),
+                  semester: yearSem,
+                  is_active: true,
+                });
+                setYearName("");
+                await onRefresh();
+                setMsg({ type: "ok", text: "Tahun pelajaran berhasil disimpan." });
+              } catch (err: any) {
+                setMsg({ type: "err", text: err?.message || "Gagal menyimpan tahun pelajaran." });
+              }
             }}
             className="flex flex-wrap gap-2 text-xs"
           >
@@ -750,8 +883,13 @@ export default function CbtMasterData({
                     <button
                       type="button"
                       onClick={async () => {
-                        await cbtSupabaseService.upsertAcademicYear({ ...y, is_active: true });
-                        await onRefresh();
+                        try {
+                          await cbtSupabaseService.upsertAcademicYear({ ...y, is_active: true });
+                          await onRefresh();
+                          setMsg({ type: "ok", text: `Tahun pelajaran ${y.year_name} (${y.semester}) diaktifkan.` });
+                        } catch (err: any) {
+                          setMsg({ type: "err", text: err?.message || "Gagal mengaktifkan tahun pelajaran." });
+                        }
                       }}
                       className="px-2.5 py-1 rounded bg-sky-600 text-white font-bold cursor-pointer"
                     >
@@ -761,10 +899,16 @@ export default function CbtMasterData({
                   <button
                     type="button"
                     onClick={async () => {
-                      await cbtSupabaseService.deleteAcademicYear(y.id);
-                      await onRefresh();
+                      try {
+                        await cbtSupabaseService.deleteAcademicYear(y.id);
+                        await onRefresh();
+                        setMsg({ type: "ok", text: `Tahun pelajaran ${y.year_name} dihapus.` });
+                      } catch (err: any) {
+                        setMsg({ type: "err", text: err?.message || "Gagal menghapus tahun pelajaran." });
+                      }
                     }}
                     className="p-1 text-red-500 cursor-pointer"
+                    title="Hapus Tahun Pelajaran"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -800,9 +944,13 @@ export default function CbtMasterData({
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            await cbtSupabaseService.saveSchoolSettings(schoolForm);
-            await onRefresh();
-            setMsg({ type: "ok", text: "Pengaturan identitas sekolah berhasil disimpan." });
+            try {
+              await cbtSupabaseService.saveSchoolSettings(schoolForm);
+              await onRefresh();
+              setMsg({ type: "ok", text: "Pengaturan identitas sekolah berhasil disimpan." });
+            } catch (err: any) {
+              setMsg({ type: "err", text: err?.message || "Gagal menyimpan identitas sekolah." });
+            }
           }}
           className="p-5 rounded-2xl bg-white dark:bg-[#0B1B3B] border border-slate-200/80 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs"
         >

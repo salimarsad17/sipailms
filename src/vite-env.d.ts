@@ -19,3 +19,14 @@ declare module "mammoth" {
   const mammoth: any;
   export default mammoth;
 }
+
+declare module "pdfjs-dist/build/pdf.mjs" {
+  const pdfjs: any;
+  export * from "pdfjs-dist/types/src/pdf";
+  export default pdfjs;
+}
+
+declare module "pdfjs-dist/build/pdf.worker.mjs" {
+  export const WorkerMessageHandler: any;
+}
+

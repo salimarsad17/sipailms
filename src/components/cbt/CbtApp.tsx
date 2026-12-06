@@ -325,21 +325,46 @@ export default function CbtApp({ onBackToPailms }: CbtAppProps) {
               </button>
 
               {showNotif && (
-                <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-white dark:bg-[#0B1B3B] border border-slate-200 dark:border-slate-700 shadow-xl p-3 space-y-2 z-50">
-                  <div className="text-xs font-extrabold border-b border-slate-100 dark:border-slate-800 pb-2">
-                    Notifikasi Ujian
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setShowNotif(false)}
+                    aria-hidden="true"
+                  />
+                  <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-white dark:bg-[#0B1B3B] border border-slate-200 dark:border-slate-700 shadow-xl p-3 space-y-2 z-50">
+                    <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
+                      <span className="text-xs font-extrabold">Notifikasi Ujian</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowNotif(false)}
+                        className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                        title="Tutup"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    {examNotifications.length === 0 ? (
+                      <p className="text-xs text-slate-400 py-2">Tidak ada notifikasi ujian aktif.</p>
+                    ) : (
+                      examNotifications.map((n) => (
+                        <button
+                          key={n.id}
+                          type="button"
+                          onClick={() => {
+                            setShowNotif(false);
+                            if (profile && profile.role !== "siswa") {
+                              setGuruTab("ujian");
+                            }
+                          }}
+                          className="w-full text-left p-2 rounded-xl bg-slate-50 dark:bg-slate-900 hover:bg-sky-50 dark:hover:bg-slate-800 text-xs transition cursor-pointer"
+                        >
+                          <div className="font-bold text-amber-600 dark:text-amber-400">{n.title}</div>
+                          <div className="text-slate-600 dark:text-slate-300">{n.detail}</div>
+                        </button>
+                      ))
+                    )}
                   </div>
-                  {examNotifications.length === 0 ? (
-                    <p className="text-xs text-slate-400 py-2">Tidak ada notifikasi ujian aktif.</p>
-                  ) : (
-                    examNotifications.map((n) => (
-                      <div key={n.id} className="p-2 rounded-xl bg-slate-50 dark:bg-slate-900 text-xs">
-                        <div className="font-bold text-amber-600 dark:text-amber-400">{n.title}</div>
-                        <div className="text-slate-600 dark:text-slate-300">{n.detail}</div>
-                      </div>
-                    ))
-                  )}
-                </div>
+                </>
               )}
             </div>
 
@@ -355,7 +380,17 @@ export default function CbtApp({ onBackToPailms }: CbtAppProps) {
 
             <button
               type="button"
-              onClick={() => cbtSupabaseService.signOut()}
+              onClick={async () => {
+                try {
+                  await cbtSupabaseService.signOut();
+                } catch {
+                  // Clear local session state even if network signOut fails
+                } finally {
+                  setSessionUserId(null);
+                  setProfile(null);
+                  setStudentSelf(null);
+                }
+              }}
               className="px-3 py-2 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-300 border border-red-200 dark:border-red-900 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" />

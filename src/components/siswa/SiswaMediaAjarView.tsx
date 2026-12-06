@@ -32,6 +32,7 @@ import { PaiGameScoreRecord } from "../../types/paiGame";
 
 interface SiswaMediaAjarViewProps {
   siswa: Siswa;
+  schoolName?: string;
   rekapNilai?: RekapNilaiTotal[];
   onUpdateRekapNilai?: (updatedRec: RekapNilaiTotal) => void;
 }
@@ -40,6 +41,7 @@ type StudentMediaScreen = "OVERVIEW" | "video" | "game" | "lms";
 
 export default function SiswaMediaAjarView({
   siswa,
+  schoolName,
   rekapNilai = [],
   onUpdateRekapNilai
 }: SiswaMediaAjarViewProps) {
@@ -208,7 +210,16 @@ export default function SiswaMediaAjarView({
 
   const renderMediaCard = (media: SharedMediaAjarItem) => {
     const sub = submissionMap.get(media.id);
+    const totalSoal = media.soalList?.length || 0;
     const pgCount = media.soalList?.filter((s) => s.tipe === "pilihan_ganda").length || 0;
+    const otherObjCount =
+      media.soalList?.filter(
+        (s) =>
+          s.tipe === "pilihan_ganda_kompleks" ||
+          s.tipe === "benar_salah" ||
+          s.tipe === "menjodohkan" ||
+          s.tipe === "isian_singkat"
+      ).length || 0;
     const essayCount = media.soalList?.filter((s) => s.tipe === "essay").length || 0;
     const typeLabel =
       media.type === "video"
@@ -269,6 +280,12 @@ export default function SiswaMediaAjarView({
               <span>Durasi {media.videoData?.durasi || "08:00"}</span>
             ) : media.paiGameId ? (
               <span>{media.paiGameModes?.length || 6} Mode Game Interaktif AI</span>
+            ) : media.type === "lms" && totalSoal > 0 ? (
+              <span>
+                {totalSoal} Soal CBT ({pgCount} PG
+                {otherObjCount > 0 ? ` · ${otherObjCount} Variasi` : ""}
+                {essayCount > 0 ? ` · ${essayCount} Esai` : ""})
+              </span>
             ) : (
               <>
                 {pgCount > 0 && <span>{pgCount} Pilihan Ganda</span>}
@@ -502,7 +519,7 @@ export default function SiswaMediaAjarView({
                     Ujian CBT PAI
                   </h2>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    Masuk ruang ujian CBT resmi untuk mengerjakan soal Pilihan Ganda dan Essay serta langsung melihat hasil nilai.
+                    Masuk ruang ujian CBT resmi untuk mengerjakan soal Pilihan Ganda, PG Kompleks, Benar/Salah, Menjodohkan, Isian Singkat, dan Esai.
                   </p>
                 </div>
               </div>
@@ -751,7 +768,7 @@ export default function SiswaMediaAjarView({
                 Ruang Ujian CBT PAI Online
               </h2>
               <p className="text-xs text-purple-100/90 max-w-xl">
-                Kerjakan paket ujian Pilihan Ganda dan Essay dengan jujur sebelum batas waktu berakhir. Skor Pilihan Ganda langsung muncul setelah selesai.
+                Kerjakan seluruh butir soal CBT (Pilihan Ganda, PG Kompleks, Benar/Salah, Menjodohkan, Isian Singkat, &amp; Esai) sesuai antarmuka resmi CBT sekolah.
               </p>
             </div>
             <div className="grid grid-cols-3 gap-2.5 shrink-0">
@@ -836,6 +853,7 @@ export default function SiswaMediaAjarView({
         onClose={() => setIsPlayerOpen(false)}
         item={activeMediaToPlay}
         siswa={siswa}
+        schoolName={schoolName}
         existingSubmission={
           activeMediaToPlay
             ? mySubmissions.find((s) => s.sharedMediaId === activeMediaToPlay.id) || null

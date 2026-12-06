@@ -21,6 +21,8 @@ import {
   X,
   Check,
   AlertCircle,
+  Eye,
+  FileText,
 } from "lucide-react";
 import {
   CbtMaterial,
@@ -35,6 +37,12 @@ import {
 } from "../../types/cbt";
 import { cbtSupabaseService } from "../../services/cbtSupabaseService";
 import { cbtExportService } from "../../services/cbtExportService";
+import {
+  parseCbtQuestionFile,
+  draftsToQuestionBankPayloads,
+  ParsedCbtQuestionDraft,
+} from "../../services/cbtDocumentParser";
+import CbtExamWorkspace, { UnifiedCbtQuestion } from "./CbtExamWorkspace";
 
 interface CbtQuestionBankProps {
   questions: QuestionBankItem[];
@@ -68,8 +76,24 @@ export default function CbtQuestionBank({
   const [saving, setSaving] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; msg: string } | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [previewIdx, setPreviewIdx] = useState<number | null>(null);
+  const [previewAnswers, setPreviewAnswers] = useState<Record<string, Record<string, any>>>({});
+  const [previewFlags, setPreviewFlags] = useState<Set<string>>(new Set());
+
+  const [parsingDoc, setParsingDoc] = useState(false);
+  const [isDocImportModalOpen, setIsDocImportModalOpen] = useState(false);
+  const [docImportFileName, setDocImportFileName] = useState("");
+  const [docImportDrafts, setDocImportDrafts] = useState<ParsedCbtQuestionDraft[]>([]);
+  const [docImportWarnings, setDocImportWarnings] = useState<string[]>([]);
+  const [docImportGrade, setDocImportGrade] = useState<GradeLevel>("VII");
+  const [docImportSemester, setDocImportSemester] = useState<SemesterType>("Ganjil");
+  const [docImportChapter, setDocImportChapter] = useState("");
+  const [docImportSubMaterial, setDocImportSubMaterial] = useState("");
+  const [savingDocImport, setSavingDocImport] = useState(false);
 
   const excelInputRef = useRef<HTMLInputElement>(null);
+  const docInputRef = useRef<HTMLInputElement>(null);
 
   // Editor state
   const [gradeLevel, setGradeLevel] = useState<GradeLevel>("VII");
@@ -246,6 +270,10 @@ export default function CbtQuestionBank({
       correctPayload = { value: pgAnswer };
     } else if (questionType === "pilihan_ganda_kompleks") {
       optionsPayload = pgOptions.filter((o) => o.text.trim().length > 0);
+      if (optionsPayload.length < 2) {
+        setFeedback({ type: "err", msg: "Minimal isi 2 pilihan jawaban (A dan B)." });
+        return;
+      }
       if (pgComplexAnswers.length === 0) {
         setFeedback({ type: "err", msg: "Pilih minimal 1 jawaban benar." });
         return;
@@ -274,6 +302,10 @@ export default function CbtQuestionBank({
         .split("|")
         .map((s) => s.trim())
         .filter(Boolean);
+      if (accepted.length === 0) {
+        setFeedback({ type: "err", msg: "Minimal isi 1 kunci jawaban isian singkat." });
+        return;
+      }
       correctPayload = { accepted };
     } else {
       correctPayload = { rubric: essayRubric.trim() };
@@ -339,6 +371,7 @@ export default function CbtQuestionBank({
   const handleDelete = async (id: string) => {
     try {
       await cbtSupabaseService.deleteQuestion(id);
+      setConfirmDeleteId(null);
       await onRefresh();
       setFeedback({ type: "ok", msg: "Soal dihapus dari Bank Soal." });
     } catch (err: any) {
@@ -367,6 +400,63 @@ export default function CbtQuestionBank({
     }
   };
 
+  const handleImportWordOrPdf = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setParsingDoc(true);
+    try {
+      const result = await parseCbtQuestionFile(file);
+      setDocImportFileName(result.fileName);
+      setDocImportDrafts(result.questions);
+      setDocImportWarnings(result.warnings);
+      setDocImportGrade(filterGrade !== "ALL" ? (filterGrade as GradeLevel) : "VII");
+      setDocImportSemester(filterSemester !== "ALL" ? (filterSemester as SemesterType) : "Ganjil");
+      setDocImportChapter(
+        filterMaterial !== "ALL"
+          ? filterMaterial
+          : file.name.replace(/\.(docx|doc|pdf|txt)$/i, "")
+      );
+      setDocImportSubMaterial("");
+      setIsDocImportModalOpen(true);
+    } catch (err: any) {
+      setFeedback({
+        type: "err",
+        msg: err?.message || "Gagal membaca file Word/PDF.",
+      });
+    } finally {
+      setParsingDoc(false);
+      if (docInputRef.current) docInputRef.current.value = "";
+    }
+  };
+
+  const handleConfirmDocImport = async () => {
+    if (docImportDrafts.length === 0) return;
+    setSavingDocImport(true);
+    try {
+      const payloads = draftsToQuestionBankPayloads(docImportDrafts, {
+        created_by: currentUserId,
+        grade_level: docImportGrade,
+        semester: docImportSemester,
+        chapter_title: docImportChapter,
+        sub_material: docImportSubMaterial,
+      });
+      await cbtSupabaseService.bulkInsertQuestions(payloads);
+      await onRefresh();
+      setIsDocImportModalOpen(false);
+      setFeedback({
+        type: "ok",
+        msg: `${payloads.length} soal dari ${docImportFileName} berhasil diimpor dengan susunan lengkap!`,
+      });
+    } catch (err: any) {
+      setFeedback({
+        type: "err",
+        msg: err?.message || "Gagal menyimpan soal hasil impor ke Bank Soal.",
+      });
+    } finally {
+      setSavingDocImport(false);
+    }
+  };
+
   const filteredQuestions = useMemo(() => {
     return questions.filter((q) => {
       if (filterGrade !== "ALL" && q.grade_level !== filterGrade) return false;
@@ -386,6 +476,38 @@ export default function CbtQuestionBank({
     return Array.from(new Set(questions.map((q) => q.chapter_title).filter(Boolean))) as string[];
   }, [questions]);
 
+  const unifiedPreviewQuestions = useMemo<UnifiedCbtQuestion[]>(() => {
+    return filteredQuestions.map((q, idx) => ({
+      id: q.id,
+      order: idx + 1,
+      type: q.question_type,
+      text: q.question_text,
+      score: q.score,
+      imageUrl: q.question_image || q.illustration_url || null,
+      quranArabic: q.quran_arabic || null,
+      quranTranslation: q.quran_translation || null,
+      tableData: q.table_data || null,
+      audioUrl: q.audio_url || null,
+      videoUrl: q.video_url || null,
+      options:
+        q.question_type === "menjodohkan"
+          ? undefined
+          : (q.options as QuestionOptionItem[]),
+      matchingPairs:
+        q.question_type === "menjodohkan"
+          ? (q.options as MatchingPairOption[]).map((pair, _i, all) => ({
+              id: pair.id,
+              left: pair.left,
+              rightPool: Array.from(
+                new Set(all.map((p) => String(p.right || "")).filter(Boolean))
+              ),
+            }))
+          : undefined,
+      explanation: q.explanation || null,
+      difficulty: q.difficulty,
+    }));
+  }, [filteredQuestions]);
+
   return (
     <div className="space-y-5">
       {/* Header Toolbar */}
@@ -403,7 +525,14 @@ export default function CbtQuestionBank({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => cbtExportService.downloadQuestionTemplateExcel()}
+            onClick={() => {
+              try {
+                cbtExportService.downloadQuestionTemplateExcel();
+                setFeedback({ type: "ok", msg: "Template Excel Bank Soal berhasil diunduh." });
+              } catch (err: any) {
+                setFeedback({ type: "err", msg: err?.message || "Gagal mengunduh template Excel." });
+              }
+            }}
             className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
@@ -412,8 +541,25 @@ export default function CbtQuestionBank({
 
           <button
             type="button"
+            onClick={() => docInputRef.current?.click()}
+            disabled={parsingDoc}
+            className="px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 text-xs font-bold text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>{parsingDoc ? "Membaca..." : "Impor Word / PDF"}</span>
+          </button>
+          <input
+            ref={docInputRef}
+            type="file"
+            accept=".docx,.doc,.pdf,.txt"
+            onChange={handleImportWordOrPdf}
+            className="hidden"
+          />
+
+          <button
+            type="button"
             onClick={() => excelInputRef.current?.click()}
-            className="px-3 py-2 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 text-xs font-bold text-sky-700 dark:text-sky-300 flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-2 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 text-xs font-bold text-sky-700 dark:text-sky-300 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>Impor Excel</span>
@@ -428,7 +574,14 @@ export default function CbtQuestionBank({
 
           <button
             type="button"
-            onClick={() => cbtExportService.exportQuestionsToExcel(filteredQuestions)}
+            onClick={() => {
+              try {
+                cbtExportService.exportQuestionsToExcel(filteredQuestions);
+                setFeedback({ type: "ok", msg: `${filteredQuestions.length} soal berhasil diekspor ke Excel.` });
+              } catch (err: any) {
+                setFeedback({ type: "err", msg: err?.message || "Gagal mengekspor soal ke Excel." });
+              }
+            }}
             disabled={filteredQuestions.length === 0}
             className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
@@ -571,6 +724,19 @@ export default function CbtQuestionBank({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
+                    onClick={() => {
+                      setPreviewAnswers({});
+                      setPreviewFlags(new Set());
+                      setPreviewIdx(idx);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 hover:bg-sky-100 text-sky-700 dark:text-sky-300 text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    title="Pratinjau Tampilan Siswa"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Pratinjau</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => openEditModal(q)}
                     className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-sky-600 dark:text-sky-400 cursor-pointer"
                     title="Edit Soal"
@@ -585,14 +751,33 @@ export default function CbtQuestionBank({
                   >
                     <Copy className="w-4 h-4" />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(q.id)}
-                    className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-red-50 dark:hover:bg-red-950/50 text-red-600 dark:text-red-400 cursor-pointer"
-                    title="Hapus Soal"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  {confirmDeleteId === q.id ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(q.id)}
+                        className="px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Ya, Hapus
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(q.id)}
+                      className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-red-50 dark:hover:bg-red-950/50 text-red-600 dark:text-red-400 cursor-pointer"
+                      title="Hapus Soal"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -620,6 +805,33 @@ export default function CbtQuestionBank({
                   className="max-h-48 rounded-xl border border-slate-200 dark:border-slate-700 object-contain"
                 />
               )}
+
+              {q.table_data?.headers?.length ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs border-collapse rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700">
+                    <thead>
+                      <tr className="bg-slate-100 dark:bg-slate-800">
+                        {q.table_data.headers.map((h, hIdx) => (
+                          <th key={hIdx} className="px-2.5 py-1.5 text-left font-bold border border-slate-200 dark:border-slate-700">
+                            {h}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(q.table_data.rows || []).map((row, rIdx) => (
+                        <tr key={rIdx}>
+                          {row.map((cell, cIdx) => (
+                            <td key={cIdx} className="px-2.5 py-1.5 border border-slate-200 dark:border-slate-700">
+                              {cell}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
 
               {(q.question_type === "pilihan_ganda" || q.question_type === "pilihan_ganda_kompleks") &&
                 Array.isArray(q.options) && (
@@ -670,6 +882,20 @@ export default function CbtQuestionBank({
             </div>
 
             <form onSubmit={handleSaveQuestion} className="p-5 overflow-y-auto space-y-5 flex-1">
+              {feedback && (
+                <div
+                  className={`p-3 rounded-xl text-xs font-semibold flex items-center justify-between border ${
+                    feedback.type === "ok"
+                      ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200"
+                      : "bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300"
+                  }`}
+                >
+                  <span>{feedback.msg}</span>
+                  <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
               {/* Identitas Soal */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
@@ -1152,6 +1378,285 @@ export default function CbtQuestionBank({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Modal Pratinjau Soal (Identik dengan Tampilan CBT Siswa) */}
+      {previewIdx !== null && unifiedPreviewQuestions[previewIdx] && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-md flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="max-w-7xl w-full my-auto">
+            <CbtExamWorkspace
+              examTitle="Pratinjau Bank Soal CBT PAI"
+              materiTitle={
+                filteredQuestions[previewIdx]?.chapter_title || "Bank Soal PAI"
+              }
+              studentName="Pratinjau Guru"
+              className={`Kelas ${filteredQuestions[previewIdx]?.grade_level || "VII"}`}
+              subjectName="PAI"
+              durationMinutes={Math.max(5, Math.ceil((unifiedPreviewQuestions.length * 90) / 60))}
+              secondsLeft={Math.max(5, Math.ceil((unifiedPreviewQuestions.length * 90) / 60)) * 60}
+              questions={unifiedPreviewQuestions}
+              visibleQuestions={unifiedPreviewQuestions.slice(previewIdx, previewIdx + 1)}
+              currentIndex={previewIdx}
+              answersMap={previewAnswers}
+              flaggedSet={previewFlags}
+              onSelectIndex={(idx) => setPreviewIdx(idx)}
+              onPrev={() => setPreviewIdx((p) => (p !== null ? Math.max(0, p - 1) : 0))}
+              onNext={() =>
+                setPreviewIdx((p) =>
+                  p !== null
+                    ? Math.min(Math.max(0, unifiedPreviewQuestions.length - 1), p + 1)
+                    : 0
+                )
+              }
+              onAnswerChange={(qid, ans) =>
+                setPreviewAnswers((prev) => ({ ...prev, [qid]: ans }))
+              }
+              onToggleFlag={(qid) =>
+                setPreviewFlags((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(qid)) next.delete(qid);
+                  else next.add(qid);
+                  return next;
+                })
+              }
+              onFinishClick={() => setPreviewIdx(null)}
+              onExit={() => setPreviewIdx(null)}
+              exitLabel="Tutup Pratinjau"
+              syncStatus="simulation"
+              showExplanationImmediately={true}
+            />
+          </div>
+        </div>
+      )}
+      {/* Modal Pratinjau & Penyesuaian Impor Word / PDF */}
+      {isDocImportModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
+          <div className="w-full max-w-4xl bg-white dark:bg-[#0B1B3B] rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col">
+            <div className="px-5 py-4 bg-[#0B1B3B] text-white flex items-center justify-between shrink-0">
+              <div>
+                <h3 className="font-display font-extrabold text-base">
+                  Impor Soal dari Word / PDF
+                </h3>
+                <p className="text-[11px] text-sky-200">
+                  Berkas: {docImportFileName} • {docImportDrafts.length} butir soal terdeteksi
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsDocImportModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 flex-1">
+              {feedback && (
+                <div
+                  className={`p-3 rounded-xl text-xs font-semibold flex items-center justify-between border ${
+                    feedback.type === "ok"
+                      ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200"
+                      : "bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300"
+                  }`}
+                >
+                  <span>{feedback.msg}</span>
+                  <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-xs">
+                <div>
+                  <label className="block font-bold mb-1">Kelas Target</label>
+                  <select
+                    value={docImportGrade}
+                    onChange={(e) => setDocImportGrade(e.target.value as GradeLevel)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-semibold"
+                  >
+                    <option value="VII">Kelas VII</option>
+                    <option value="VIII">Kelas VIII</option>
+                    <option value="IX">Kelas IX</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Semester</label>
+                  <select
+                    value={docImportSemester}
+                    onChange={(e) => setDocImportSemester(e.target.value as SemesterType)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-semibold"
+                  >
+                    <option value="Ganjil">Ganjil</option>
+                    <option value="Genap">Genap</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Bab / Materi</label>
+                  <input
+                    type="text"
+                    value={docImportChapter}
+                    onChange={(e) => setDocImportChapter(e.target.value)}
+                    placeholder="Contoh: Iman Kepada Rasul"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Submateri (Opsional)</label>
+                  <input
+                    type="text"
+                    value={docImportSubMaterial}
+                    onChange={(e) => setDocImportSubMaterial(e.target.value)}
+                    placeholder="Opsional"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                  />
+                </div>
+              </div>
+
+              {docImportWarnings.length > 0 && (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 space-y-1">
+                  {docImportWarnings.map((w, i) => (
+                    <div key={i} className="flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{w}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {docImportDrafts.length === 0 ? (
+                <div className="p-8 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-center text-xs text-slate-500">
+                  Belum ada soal yang terdeteksi dari berkas ini. Pastikan format soal menggunakan nomor urut (1., 2., ...) atau tabel soal standar.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {docImportDrafts.map((d, idx) => (
+                    <div
+                      key={idx}
+                      className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-2 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="px-2 py-0.5 rounded bg-[#0B1B3B] dark:bg-sky-600 text-white font-bold tabular-nums">
+                            #{idx + 1}
+                          </span>
+                          <select
+                            value={d.type}
+                            onChange={(e) => {
+                              const nextType = e.target.value as QuestionType;
+                              setDocImportDrafts((prev) =>
+                                prev.map((it, i) => (i === idx ? { ...it, type: nextType } : it))
+                              );
+                            }}
+                            className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold"
+                          >
+                            {(Object.keys(QUESTION_TYPE_LABELS) as QuestionType[]).map((t) => (
+                              <option key={t} value={t}>
+                                {QUESTION_TYPE_LABELS[t]}
+                              </option>
+                            ))}
+                          </select>
+                          {d.imageUrl && (
+                            <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-800 font-bold">
+                              + Gambar
+                            </span>
+                          )}
+                          {d.tableData && (
+                            <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold">
+                              + Tabel
+                            </span>
+                          )}
+                          {d.quranArabic && (
+                            <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">
+                              + Dalil Arab
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDocImportDrafts((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="p-1.5 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 cursor-pointer"
+                          title="Hapus dari daftar impor"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {d.quranArabic && (
+                        <p className="font-arabic text-base text-right text-[#0B1B3B] dark:text-amber-200 bg-white dark:bg-slate-900 p-2 rounded-lg border border-slate-200 dark:border-slate-800">
+                          {d.quranArabic}
+                        </p>
+                      )}
+
+                      <p className="font-semibold text-slate-800 dark:text-slate-100 whitespace-pre-wrap">
+                        {d.questionText}
+                      </p>
+
+                      {d.imageUrl && (
+                        <img
+                          src={d.imageUrl}
+                          alt="Gambar soal impor"
+                          className="max-h-32 rounded-lg border border-slate-200 dark:border-slate-700 object-contain"
+                        />
+                      )}
+
+                      {(d.type === "pilihan_ganda" || d.type === "pilihan_ganda_kompleks") &&
+                        d.options.length > 0 && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                            {d.options.map((opt) => (
+                              <div
+                                key={opt.key}
+                                className="px-2.5 py-1 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                              >
+                                <strong className="mr-1">{opt.key}.</strong>
+                                {opt.text}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                      {d.type === "menjodohkan" && d.matchingPairs && d.matchingPairs.length > 0 && (
+                        <div className="space-y-1">
+                          {d.matchingPairs.map((pair) => (
+                            <div key={pair.id} className="flex items-center gap-2 text-xs">
+                              <span className="font-semibold">{pair.left}</span>
+                              <span>↔</span>
+                              <span className="font-bold text-indigo-700 dark:text-indigo-300">
+                                {pair.right}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsDocImportModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={savingDocImport || docImportDrafts.length === 0}
+                onClick={handleConfirmDocImport}
+                className="px-5 py-2 rounded-xl bg-[#0B1B3B] dark:bg-sky-600 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>
+                  {savingDocImport
+                    ? "Mengimpor..."
+                    : `Impor ${docImportDrafts.length} Soal ke Bank Soal`}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       )}

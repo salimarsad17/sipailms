@@ -52,6 +52,8 @@ export default function CbtResultsAndGrading({
   const [essayScores, setEssayScores] = useState<Record<string, number>>({});
   const [teacherFeedback, setTeacherFeedback] = useState("");
   const [savingGrade, setSavingGrade] = useState(false);
+  const [busyPublishId, setBusyPublishId] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   const filteredResults = useMemo(() => {
     return results
@@ -75,6 +77,7 @@ export default function CbtResultsAndGrading({
   }, [filteredResults]);
 
   const openManualGrading = async (res: ExamResultRecord) => {
+    setMsg(null);
     setGradingTarget(res);
     setTeacherFeedback(res.teacher_feedback || "");
     try {
@@ -89,9 +92,10 @@ export default function CbtResultsAndGrading({
         map[a.question_id] = Number(a.score_obtained || 0);
       });
       setEssayScores(map);
-    } catch {
+    } catch (err: any) {
       setExamQuestions([]);
       setStudentAnswers([]);
+      setMsg({ type: "err", text: err?.message || "Gagal memuat jawaban siswa." });
     }
   };
 
@@ -115,6 +119,9 @@ export default function CbtResultsAndGrading({
       });
       await onRefresh();
       setGradingTarget(null);
+      setMsg({ type: "ok", text: "Skor esai dan nilai akhir berhasil disimpan." });
+    } catch (err: any) {
+      setMsg({ type: "err", text: err?.message || "Gagal menyimpan koreksi esai." });
     } finally {
       setSavingGrade(false);
     }
@@ -136,7 +143,14 @@ export default function CbtResultsAndGrading({
           <button
             type="button"
             disabled={filteredResults.length === 0}
-            onClick={() => cbtExportService.exportResultsToExcel(filteredResults)}
+            onClick={() => {
+              try {
+                cbtExportService.exportResultsToExcel(filteredResults);
+                setMsg({ type: "ok", text: "Rekap nilai Excel berhasil diunduh." });
+              } catch (err: any) {
+                setMsg({ type: "err", text: err?.message || "Gagal mengekspor Excel." });
+              }
+            }}
             className="px-3.5 py-2 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <FileSpreadsheet className="w-4 h-4" />
@@ -145,7 +159,14 @@ export default function CbtResultsAndGrading({
           <button
             type="button"
             disabled={filteredResults.length === 0}
-            onClick={() => cbtExportService.exportResultsToPdf(filteredResults, school)}
+            onClick={() => {
+              try {
+                cbtExportService.exportResultsToPdf(filteredResults, school);
+                setMsg({ type: "ok", text: "Laporan nilai PDF berhasil diunduh." });
+              } catch (err: any) {
+                setMsg({ type: "err", text: err?.message || "Gagal mencetak laporan PDF." });
+              }
+            }}
             className="px-3.5 py-2 rounded-xl bg-[#0B1B3B] dark:bg-sky-600 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <FileDown className="w-4 h-4 text-amber-400" />
@@ -153,6 +174,21 @@ export default function CbtResultsAndGrading({
           </button>
         </div>
       </div>
+
+      {msg && (
+        <div
+          className={`p-3 rounded-xl text-xs font-semibold flex items-center justify-between border ${
+            msg.type === "ok"
+              ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200"
+              : "bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300"
+          }`}
+        >
+          <span>{msg.text}</span>
+          <button type="button" onClick={() => setMsg(null)} className="cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Filters + Mode Tabs */}
       <div className="p-4 rounded-2xl bg-white dark:bg-[#0B1B3B] border border-slate-200/80 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-4 gap-3">
@@ -304,14 +340,26 @@ export default function CbtResultsAndGrading({
                         </button>
                         <button
                           type="button"
+                          disabled={busyPublishId === r.id}
                           onClick={async () => {
-                            await cbtSupabaseService.publishResultToStudent(
-                              r.id,
-                              !r.is_published_to_student
-                            );
-                            await onRefresh();
+                            setBusyPublishId(r.id);
+                            try {
+                              const nextPub = !r.is_published_to_student;
+                              await cbtSupabaseService.publishResultToStudent(r.id, nextPub);
+                              await onRefresh();
+                              setMsg({
+                                type: "ok",
+                                text: nextPub
+                                  ? `Nilai ${r.students?.full_name || "siswa"} ditampilkan ke portal siswa.`
+                                  : `Nilai ${r.students?.full_name || "siswa"} disembunyikan dari portal siswa.`,
+                              });
+                            } catch (err: any) {
+                              setMsg({ type: "err", text: err?.message || "Gagal memperbarui status publikasi nilai." });
+                            } finally {
+                              setBusyPublishId(null);
+                            }
                           }}
-                          className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-60"
                           title={
                             r.is_published_to_student
                               ? "Sembunyikan dari Siswa"
@@ -355,13 +403,35 @@ export default function CbtResultsAndGrading({
             </div>
 
             <div className="p-5 overflow-y-auto space-y-4 flex-1">
-              {examQuestions
-                .filter(
+              {msg && (
+                <div
+                  className={`p-3 rounded-xl text-xs font-semibold flex items-center justify-between border ${
+                    msg.type === "ok"
+                      ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 text-emerald-800"
+                      : "bg-red-50 dark:bg-red-950/40 border-red-200 text-red-700"
+                  }`}
+                >
+                  <span>{msg.text}</span>
+                  <button type="button" onClick={() => setMsg(null)} className="cursor-pointer">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {(() => {
+                const manualItems = examQuestions.filter(
                   (eq) =>
                     eq.question_bank?.question_type === "esai" ||
                     eq.question_bank?.question_type === "isian_singkat"
-                )
-                .map((eq, idx) => {
+                );
+                if (manualItems.length === 0) {
+                  return (
+                    <div className="p-3.5 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-xs text-sky-800 dark:text-sky-200">
+                      Tidak ada soal Esai atau Isian Singkat pada ujian ini. Anda tetap dapat menambahkan umpan balik guru di bawah ini lalu menyimpan.
+                    </div>
+                  );
+                }
+                return manualItems.map((eq, idx) => {
                   const ans = studentAnswers.find((a) => a.question_id === eq.question_id);
                   return (
                     <div
@@ -395,7 +465,8 @@ export default function CbtResultsAndGrading({
                       </div>
                     </div>
                   );
-                })}
+                });
+              })()}
 
               <div>
                 <label className="block text-xs font-bold mb-1">Umpan Balik / Catatan Guru</label>

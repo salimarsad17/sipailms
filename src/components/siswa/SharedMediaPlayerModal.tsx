@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   X,
   Play,
@@ -40,6 +40,7 @@ interface SharedMediaPlayerModalProps {
   onClose: () => void;
   item: SharedMediaAjarItem | null;
   siswa: Siswa;
+  schoolName?: string;
   existingSubmission?: SharedMediaSubmission | null;
   onSaveSubmission: (sub: SharedMediaSubmission) => void;
 }
@@ -74,6 +75,9 @@ function mapSharedSoalToUnified(
     imageUrl: soal.gambarUrl || null,
     quranArabic: soal.dalilArab || null,
     quranTranslation: soal.dalilTerjemahan || null,
+    tableData: soal.tableData || null,
+    audioUrl: soal.audioUrl || null,
+    videoUrl: soal.videoUrl || null,
     options:
       mappedType === "benar_salah"
         ? [
@@ -91,6 +95,7 @@ export default function SharedMediaPlayerModal({
   onClose,
   item,
   siswa,
+  schoolName = "UPT SMPN 2 Rebang Tangkas",
   existingSubmission,
   onSaveSubmission
 }: SharedMediaPlayerModalProps) {
@@ -111,17 +116,24 @@ export default function SharedMediaPlayerModal({
   // Unified CBT exam states (when item.type === "lms")
   const [cbtAnswersMap, setCbtAnswersMap] = useState<Record<string, Record<string, any>>>({});
   const [cbtFlaggedSet, setCbtFlaggedSet] = useState<Set<string>>(new Set());
-  const [cbtSecondsLeft, setCbtSecondsLeft] = useState<number>(20 * 60);
+  const [cbtSecondsLeft, setCbtSecondsLeft] = useState<number>(15 * 60);
+  const [sessionCbtQuestions, setSessionCbtQuestions] = useState<SharedMediaSoalItem[]>([]);
 
   const [essayAnswers, setEssayAnswers] = useState<Record<string, string>>({});
   const [correctCount, setCorrectCount] = useState(0);
   const [totalAutoGradable, setTotalAutoGradable] = useState(0);
   const [savedToast, setSavedToast] = useState<string | null>(null);
+  const cbtAutoSubmittedRef = useRef(false);
 
   const allQuestions = useMemo<SharedMediaSoalItem[]>(() => {
     if (!item?.soalList) return [];
     return item.soalList;
   }, [item]);
+
+  const cbtDurationMinutes = useMemo(() => {
+    if (item?.durationMinutes && item.durationMinutes > 0) return item.durationMinutes;
+    return Math.max(5, Math.ceil((allQuestions.length * 90) / 60));
+  }, [item?.durationMinutes, allQuestions.length]);
 
   const pgQuestions = useMemo<SharedMediaSoalItem[]>(() => {
     return allQuestions.filter((s) => s.tipe === "pilihan_ganda");
@@ -131,9 +143,13 @@ export default function SharedMediaPlayerModal({
     return allQuestions.filter((s) => s.tipe === "essay");
   }, [allQuestions]);
 
+  const activeCbtQuestionList = useMemo<SharedMediaSoalItem[]>(() => {
+    return sessionCbtQuestions.length > 0 ? sessionCbtQuestions : allQuestions;
+  }, [sessionCbtQuestions, allQuestions]);
+
   const unifiedCbtQuestions = useMemo<UnifiedCbtQuestion[]>(
-    () => allQuestions.map((s, idx) => mapSharedSoalToUnified(s, idx)),
-    [allQuestions]
+    () => activeCbtQuestionList.map((s, idx) => mapSharedSoalToUnified(s, idx)),
+    [activeCbtQuestionList]
   );
 
   // Reset state whenever modal opens with an item
@@ -150,6 +166,15 @@ export default function SharedMediaPlayerModal({
     setSelectedOpt(null);
     setPgAnswers(existingSubmission?.pgAnswers || {});
     setEssayAnswers(existingSubmission?.essayAnswers || {});
+
+    const orderedList = [...allQuestions];
+    if (item.type === "lms" && item.shuffleQuestions && orderedList.length > 1) {
+      for (let i = orderedList.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [orderedList[i], orderedList[j]] = [orderedList[j], orderedList[i]];
+      }
+    }
+    setSessionCbtQuestions(orderedList);
 
     // Hydrate mixed answers if present
     const restoredMixed: Record<string, Record<string, any>> = {
@@ -171,14 +196,17 @@ export default function SharedMediaPlayerModal({
     }
     setCbtAnswersMap(restoredMixed);
     setCbtFlaggedSet(new Set());
-    setCbtSecondsLeft(Math.max(10, allQuestions.length * 2) * 60);
+    setCbtSecondsLeft(cbtDurationMinutes * 60);
 
     setStreak(1);
     setGamePoints(0);
     setCorrectCount(existingSubmission?.correctCount || 0);
-    setTotalAutoGradable(existingSubmission?.totalPG || pgQuestions.length);
+    setTotalAutoGradable(
+      existingSubmission?.totalPG ?? allQuestions.filter((q) => q.tipe !== "essay").length
+    );
     setTimer(25);
     setSavedToast(null);
+    cbtAutoSubmittedRef.current = false;
 
     if (existingSubmission) {
       setPhase("result");
@@ -224,18 +252,48 @@ export default function SharedMediaPlayerModal({
     return () => clearInterval(interval);
   }, [isOpen, item, phase]);
 
+  // Auto-submit CBT LMS exam when countdown reaches 0
+  useEffect(() => {
+    if (!isOpen || !item || item.type !== "lms" || phase !== "play") return;
+    if (cbtSecondsLeft === 0 && !cbtAutoSubmittedRef.current) {
+      cbtAutoSubmittedRef.current = true;
+      handleFinishCbtExam();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cbtSecondsLeft, isOpen, item, phase]);
+
   if (!isOpen || !item) return null;
 
   const isPlaceholderYoutube = isPlaceholderVideoUrl(item.videoData?.videoUrl);
 
   const handleStartPlay = () => {
+    if (item.type === "lms" && allQuestions.length === 0) {
+      setSavedToast("Belum ada soal di paket ujian CBT ini. Silakan hubungi Guru PAI Anda.");
+      setTimeout(() => setSavedToast(null), 3500);
+      return;
+    }
+    if (item.type === "game" && pgQuestions.length === 0) {
+      setSavedToast("Belum ada soal pilihan ganda di game kuis ini.");
+      setTimeout(() => setSavedToast(null), 3500);
+      return;
+    }
+
+    const orderedList = [...allQuestions];
+    if (item.type === "lms" && item.shuffleQuestions && orderedList.length > 1) {
+      for (let i = orderedList.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [orderedList[i], orderedList[j]] = [orderedList[j], orderedList[i]];
+      }
+    }
+    cbtAutoSubmittedRef.current = false;
+    setSessionCbtQuestions(orderedList);
     setCurrentQIdx(0);
     setSelectedOpt(null);
     setPgAnswers({});
     setEssayAnswers({});
     setCbtAnswersMap({});
     setCbtFlaggedSet(new Set());
-    setCbtSecondsLeft(Math.max(10, allQuestions.length * 2) * 60);
+    setCbtSecondsLeft(cbtDurationMinutes * 60);
     setStreak(1);
     setGamePoints(0);
     setCorrectCount(0);
@@ -345,7 +403,10 @@ export default function SharedMediaPlayerModal({
       } else if (q.tipe === "isian_singkat") {
         autoCount += 1;
         const userText = String(ans.text || "").trim().toLowerCase();
-        const accepted = (q.kunciIsian || []).map((k) => k.trim().toLowerCase()).filter(Boolean);
+        const rawKeys = Array.isArray(q.kunciIsian)
+          ? q.kunciIsian
+          : String(q.kunciIsian || "").split("|");
+        const accepted = rawKeys.map((k) => k.trim().toLowerCase()).filter(Boolean);
         if (userText && accepted.some((k) => k === userText)) {
           autoCorrect += 1;
         }
@@ -439,15 +500,20 @@ export default function SharedMediaPlayerModal({
       ? [unifiedCbtQuestions[currentQIdx]]
       : [];
     return (
-      <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-start justify-center p-2 sm:p-4 overflow-y-auto animate-fadeIn">
-        <div className="w-full max-w-6xl my-2 sm:my-4">
+      <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-md flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto animate-fadeIn">
+        <div className="w-full max-w-7xl my-auto">
           <CbtExamWorkspace
+            schoolName={schoolName}
             examTitle={item.judul}
             materiTitle={item.materi}
             studentName={siswa.nama}
-            className={siswa.kelasId}
+            className={
+              siswa.kelasId.toLowerCase().startsWith("kelas")
+                ? siswa.kelasId
+                : `Kelas ${siswa.kelasId}`
+            }
             subjectName="PAI"
-            durationMinutes={Math.max(10, allQuestions.length * 2)}
+            durationMinutes={cbtDurationMinutes}
             secondsLeft={cbtSecondsLeft}
             questions={unifiedCbtQuestions}
             visibleQuestions={activeUnified}
@@ -483,6 +549,7 @@ export default function SharedMediaPlayerModal({
             exitLabel="Menu Utama"
             syncStatus="synced"
             isOnline={typeof navigator !== "undefined" ? navigator.onLine : true}
+            showExplanationImmediately={item.showExplanations !== false}
           />
         </div>
       </div>

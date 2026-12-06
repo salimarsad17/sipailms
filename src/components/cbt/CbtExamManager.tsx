@@ -17,6 +17,7 @@ import {
   FileText,
   X,
   Check,
+  Eye,
 } from "lucide-react";
 import {
   CbtClass,
@@ -26,13 +27,16 @@ import {
   ExamSettings,
   ExamType,
   GradeLevel,
+  MatchingPairOption,
   QUESTION_TYPE_LABELS,
   QuestionBankItem,
+  QuestionOptionItem,
   SchoolSettings,
   SemesterType,
 } from "../../types/cbt";
 import { cbtSupabaseService } from "../../services/cbtSupabaseService";
 import { cbtExportService } from "../../services/cbtExportService";
+import CbtExamWorkspace, { UnifiedCbtQuestion } from "./CbtExamWorkspace";
 
 interface CbtExamManagerProps {
   exams: CbtExam[];
@@ -72,6 +76,8 @@ export default function CbtExamManager({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [busyExamId, setBusyExamId] = useState<string | null>(null);
+  const [confirmDeleteExamId, setConfirmDeleteExamId] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   // Exam Form Fields
@@ -98,6 +104,68 @@ export default function CbtExamManager({
   const [inlineOpts, setInlineOpts] = useState({ A: "", B: "", C: "", D: "" });
   const [inlineKey, setInlineKey] = useState("A");
 
+  // Teacher CBT Exam Preview (identical to Student view)
+  const [previewExam, setPreviewExam] = useState<CbtExam | null>(null);
+  const [previewQuestions, setPreviewQuestions] = useState<UnifiedCbtQuestion[]>([]);
+  const [previewIdx, setPreviewIdx] = useState(0);
+  const [previewAnswers, setPreviewAnswers] = useState<Record<string, Record<string, any>>>({});
+  const [previewFlags, setPreviewFlags] = useState<Set<string>>(new Set());
+  const [loadingPreviewId, setLoadingPreviewId] = useState<string | null>(null);
+
+  const openExamPreview = async (exam: CbtExam) => {
+    setLoadingPreviewId(exam.id);
+    try {
+      const links = await cbtSupabaseService.getExamQuestionsForTeacher(exam.id);
+      const mapped: UnifiedCbtQuestion[] = links
+        .filter((l) => l.question_bank)
+        .map((l, idx) => {
+          const q = l.question_bank as QuestionBankItem;
+          return {
+            id: q.id,
+            order: idx + 1,
+            type: q.question_type,
+            text: q.question_text,
+            score: Number(l.score ?? q.score ?? 10),
+            imageUrl: q.question_image || q.illustration_url || null,
+            quranArabic: q.quran_arabic || null,
+            quranTranslation: q.quran_translation || null,
+            tableData: q.table_data || null,
+            audioUrl: q.audio_url || null,
+            videoUrl: q.video_url || null,
+            options:
+              q.question_type === "menjodohkan"
+                ? undefined
+                : (q.options as QuestionOptionItem[]),
+            matchingPairs:
+              q.question_type === "menjodohkan"
+                ? (q.options as MatchingPairOption[]).map((pair, _i, all) => ({
+                    id: pair.id,
+                    left: pair.left,
+                    rightPool: Array.from(
+                      new Set(all.map((p) => String(p.right || "")).filter(Boolean))
+                    ),
+                  }))
+                : undefined,
+            explanation: q.explanation || null,
+            difficulty: q.difficulty,
+          };
+        });
+      if (mapped.length === 0) {
+        setMsg({ type: "err", text: "Ujian ini belum memiliki butir soal untuk dipratinjau." });
+        return;
+      }
+      setPreviewQuestions(mapped);
+      setPreviewExam(exam);
+      setPreviewIdx(0);
+      setPreviewAnswers({});
+      setPreviewFlags(new Set());
+    } catch (err: any) {
+      setMsg({ type: "err", text: err?.message || "Gagal memuat pratinjau soal ujian." });
+    } finally {
+      setLoadingPreviewId(null);
+    }
+  };
+
   const generateCode = () => {
     const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let code = "";
@@ -106,6 +174,7 @@ export default function CbtExamManager({
   };
 
   const openNewExam = () => {
+    setMsg(null);
     setEditingId(null);
     setTitle("");
     setClassId("");
@@ -127,6 +196,7 @@ export default function CbtExamManager({
   };
 
   const openEditExam = async (exam: CbtExam) => {
+    setMsg(null);
     setEditingId(exam.id);
     setTitle(exam.title);
     setClassId(exam.class_id || "");
@@ -151,14 +221,21 @@ export default function CbtExamManager({
         scMap[l.question_id] = Number(l.score);
       });
       setCustomScores(scMap);
-    } catch {
+    } catch (err: any) {
       setSelectedQuestionIds([]);
+      setMsg({ type: "err", text: err?.message || "Gagal memuat daftar soal ujian." });
     }
     setIsModalOpen(true);
   };
 
   const handleQuickAddQuestion = async () => {
-    if (!inlineText.trim() || !inlineOpts.A.trim() || !inlineOpts.B.trim()) return;
+    if (!inlineText.trim() || !inlineOpts.A.trim() || !inlineOpts.B.trim()) {
+      setMsg({
+        type: "err",
+        text: "Pertanyaan serta minimal pilihan A dan B wajib diisi untuk soal cepat.",
+      });
+      return;
+    }
     try {
       const created = await cbtSupabaseService.upsertQuestion({
         created_by: currentUserId,
@@ -180,6 +257,7 @@ export default function CbtExamManager({
       setInlineText("");
       setInlineOpts({ A: "", B: "", C: "", D: "" });
       setShowInlineQuestion(false);
+      setMsg({ type: "ok", text: "Soal cepat berhasil ditambahkan ke Bank Soal dan dipilih." });
     } catch (err: any) {
       setMsg({ type: "err", text: err?.message || "Gagal membuat soal cepat." });
     }
@@ -340,6 +418,16 @@ export default function CbtExamManager({
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
+                  onClick={() => openExamPreview(ex)}
+                  disabled={loadingPreviewId === ex.id}
+                  className="px-3 py-1.5 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 hover:bg-sky-100 text-sky-700 dark:text-sky-300 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>{loadingPreviewId === ex.id ? "Memuat..." : "Pratinjau"}</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => openEditExam(ex)}
                   className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold flex items-center gap-1 cursor-pointer"
                 >
@@ -349,12 +437,27 @@ export default function CbtExamManager({
 
                 <button
                   type="button"
+                  disabled={busyExamId === ex.id}
                   onClick={async () => {
-                    const nextStatus = ex.status === "closed" ? "published" : "closed";
-                    await cbtSupabaseService.updateExamStatus(ex.id, nextStatus);
-                    await onRefresh();
+                    setBusyExamId(ex.id);
+                    try {
+                      const nextStatus = ex.status === "closed" ? "published" : "closed";
+                      await cbtSupabaseService.updateExamStatus(ex.id, nextStatus);
+                      await onRefresh();
+                      setMsg({
+                        type: "ok",
+                        text:
+                          nextStatus === "published"
+                            ? `Ujian "${ex.title}" berhasil dibuka kembali.`
+                            : `Ujian "${ex.title}" berhasil ditutup.`,
+                      });
+                    } catch (err: any) {
+                      setMsg({ type: "err", text: err?.message || "Gagal mengubah status ujian." });
+                    } finally {
+                      setBusyExamId(null);
+                    }
                   }}
-                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
                 >
                   {ex.status === "closed" ? (
                     <>
@@ -371,24 +474,60 @@ export default function CbtExamManager({
 
                 <button
                   type="button"
-                  onClick={() => cbtExportService.exportBeritaAcaraPdf(ex, results, school)}
+                  onClick={() => {
+                    try {
+                      cbtExportService.exportBeritaAcaraPdf(ex, results, school);
+                      setMsg({ type: "ok", text: `Berita Acara PDF "${ex.title}" berhasil diunduh.` });
+                    } catch (err: any) {
+                      setMsg({ type: "err", text: err?.message || "Gagal mencetak Berita Acara PDF." });
+                    }
+                  }}
                   className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold flex items-center gap-1 cursor-pointer"
                 >
                   <FileText className="w-3.5 h-3.5 text-indigo-500" />
                   <span>Berita Acara</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await cbtSupabaseService.deleteExam(ex.id);
-                    await onRefresh();
-                  }}
-                  className="px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-bold flex items-center gap-1 cursor-pointer ml-auto"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Hapus</span>
-                </button>
+                {confirmDeleteExamId === ex.id ? (
+                  <div className="flex items-center gap-1 ml-auto">
+                    <button
+                      type="button"
+                      disabled={busyExamId === ex.id}
+                      onClick={async () => {
+                        setBusyExamId(ex.id);
+                        try {
+                          await cbtSupabaseService.deleteExam(ex.id);
+                          setConfirmDeleteExamId(null);
+                          await onRefresh();
+                          setMsg({ type: "ok", text: `Ujian "${ex.title}" berhasil dihapus.` });
+                        } catch (err: any) {
+                          setMsg({ type: "err", text: err?.message || "Gagal menghapus ujian." });
+                        } finally {
+                          setBusyExamId(null);
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      Ya, Hapus
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteExamId(null)}
+                      className="px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteExamId(ex.id)}
+                    className="px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-bold flex items-center gap-1 cursor-pointer ml-auto"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Hapus</span>
+                  </button>
+                )}
               </div>
             </div>
           ))}
@@ -413,6 +552,20 @@ export default function CbtExamManager({
             </div>
 
             <form onSubmit={handleSaveExam} className="p-5 overflow-y-auto space-y-5 flex-1">
+              {msg && (
+                <div
+                  className={`p-3 rounded-xl text-xs font-semibold flex items-center justify-between border ${
+                    msg.type === "ok"
+                      ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200"
+                      : "bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300"
+                  }`}
+                >
+                  <span>{msg.text}</span>
+                  <button type="button" onClick={() => setMsg(null)} className="cursor-pointer">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-bold mb-1">Nama Ujian *</label>
@@ -805,6 +958,49 @@ export default function CbtExamManager({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Modal Pratinjau Ujian CBT (Identik dengan Tampilan Siswa) */}
+      {previewExam && previewQuestions.length > 0 && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-md flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="max-w-7xl w-full my-auto">
+            <CbtExamWorkspace
+              schoolName={school?.school_name || "UPT SMPN 2 Rebang Tangkas"}
+              examTitle={previewExam.title}
+              materiTitle={previewExam.material_name || previewExam.title}
+              studentName="Pratinjau Guru"
+              className={previewExam.classes?.class_name || `Kelas ${previewExam.grade_level}`}
+              subjectName={school?.subject_name || "PAI"}
+              durationMinutes={previewExam.duration}
+              secondsLeft={previewExam.duration * 60}
+              questions={previewQuestions}
+              visibleQuestions={previewQuestions.slice(previewIdx, previewIdx + 1)}
+              currentIndex={previewIdx}
+              answersMap={previewAnswers}
+              flaggedSet={previewFlags}
+              onSelectIndex={(idx) => setPreviewIdx(idx)}
+              onPrev={() => setPreviewIdx((p) => Math.max(0, p - 1))}
+              onNext={() =>
+                setPreviewIdx((p) => Math.min(Math.max(0, previewQuestions.length - 1), p + 1))
+              }
+              onAnswerChange={(qid, ans) =>
+                setPreviewAnswers((prev) => ({ ...prev, [qid]: ans }))
+              }
+              onToggleFlag={(qid) =>
+                setPreviewFlags((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(qid)) next.delete(qid);
+                  else next.add(qid);
+                  return next;
+                })
+              }
+              onFinishClick={() => setPreviewExam(null)}
+              onExit={() => setPreviewExam(null)}
+              exitLabel="Tutup Pratinjau"
+              syncStatus="simulation"
+              showExplanationImmediately={true}
+            />
           </div>
         </div>
       )}

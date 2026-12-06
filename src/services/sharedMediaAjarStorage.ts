@@ -37,6 +37,9 @@ export interface SharedMediaSoalItem {
   gambarUrl?: string;
   dalilArab?: string;
   dalilTerjemahan?: string;
+  tableData?: { headers: string[]; rows: string[][] };
+  audioUrl?: string;
+  videoUrl?: string;
 }
 
 export interface SharedMediaVideoData {
@@ -68,6 +71,7 @@ export interface SharedMediaAjarItem {
   attemptsLimit?: string;
   videoData?: SharedMediaVideoData;
   soalList?: SharedMediaSoalItem[];
+  durationMinutes?: number;
   paiGameId?: string;
   paiGameModes?: string[];
 }
@@ -165,6 +169,28 @@ export const SharedMediaAjarStorage = {
     const current = this.getSharedItems();
     const updated = current.filter((i) => i.id !== id);
     this.saveSharedItems(updated);
+    return updated;
+  },
+
+  syncSharedBySourceId(
+    sourceId: string,
+    patch: Partial<SharedMediaAjarItem>
+  ): SharedMediaAjarItem[] {
+    const current = this.getSharedItems();
+    let changed = false;
+    const updated = current.map((item) => {
+      if (item.sourceId === sourceId && item.type === "lms") {
+        changed = true;
+        return {
+          ...item,
+          ...patch
+        };
+      }
+      return item;
+    });
+    if (changed) {
+      this.saveSharedItems(updated);
+    }
     return updated;
   },
 

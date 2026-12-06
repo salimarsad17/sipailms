@@ -2651,6 +2651,7 @@ export default function App() {
                     {siswaActiveTab === "media-ajar" && (
                       <SiswaMediaAjarView
                         siswa={activeSiswaObj}
+                        schoolName={sekolah?.namaSekolah}
                         rekapNilai={rekapNilai}
                         onUpdateRekapNilai={handleUpdateNilai}
                       />

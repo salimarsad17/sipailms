@@ -147,6 +147,7 @@ export default function CbtExamWorkspace({
   showExplanationImmediately = false
 }: CbtExamWorkspaceProps) {
   const [speakingQuestionId, setSpeakingQuestionId] = useState<string | null>(null);
+  const [speechNotice, setSpeechNotice] = useState<string | null>(null);
   const [imgFailedMap, setImgFailedMap] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -156,6 +157,11 @@ export default function CbtExamWorkspace({
       }
     };
   }, []);
+
+  const showSpeechFeedback = (msg: string) => {
+    setSpeechNotice(msg);
+    setTimeout(() => setSpeechNotice(null), 3200);
+  };
 
   const formatClock = (sec: number) => {
     const safe = Math.max(0, sec);
@@ -167,36 +173,47 @@ export default function CbtExamWorkspace({
   };
 
   const handleToggleSpeech = (q: UnifiedCbtQuestion, num: number) => {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      showSpeechFeedback("Pembacaan suara otomatis tidak didukung oleh browser ini.");
+      return;
+    }
     if (speakingQuestionId === q.id) {
       window.speechSynthesis.cancel();
       setSpeakingQuestionId(null);
       return;
     }
 
-    window.speechSynthesis.cancel();
-    const parts: string[] = [`Soal nomor ${num}. ${q.text}.`];
-    if (q.type === "pilihan_ganda" || q.type === "pilihan_ganda_kompleks") {
-      (q.options || []).forEach((opt) => {
-        parts.push(`Pilihan ${opt.key}: ${opt.text}.`);
-      });
-    } else if (q.type === "benar_salah") {
-      parts.push("Pilih Benar atau Salah.");
-    } else if (q.type === "menjodohkan" && q.matchingPairs?.length) {
-      parts.push("Jodohkan pernyataan di sebelah kiri dengan pasangan di sebelah kanan.");
-    } else if (q.type === "isian_singkat") {
-      parts.push("Ketikkan jawaban singkat Anda.");
-    } else if (q.type === "esai") {
-      parts.push("Tuliskan uraian jawaban Anda.");
-    }
+    try {
+      window.speechSynthesis.cancel();
+      const parts: string[] = [`Soal nomor ${num}. ${q.text}.`];
+      if (q.type === "pilihan_ganda" || q.type === "pilihan_ganda_kompleks") {
+        (q.options || []).forEach((opt) => {
+          parts.push(`Pilihan ${opt.key}: ${opt.text}.`);
+        });
+      } else if (q.type === "benar_salah") {
+        parts.push("Pilih Benar atau Salah.");
+      } else if (q.type === "menjodohkan" && q.matchingPairs?.length) {
+        parts.push("Jodohkan pernyataan di sebelah kiri dengan pasangan di sebelah kanan.");
+      } else if (q.type === "isian_singkat") {
+        parts.push("Ketikkan jawaban singkat Anda.");
+      } else if (q.type === "esai") {
+        parts.push("Tuliskan uraian jawaban Anda.");
+      }
 
-    const utterance = new SpeechSynthesisUtterance(parts.join(" "));
-    utterance.lang = "id-ID";
-    utterance.rate = 0.96;
-    utterance.onend = () => setSpeakingQuestionId(null);
-    utterance.onerror = () => setSpeakingQuestionId(null);
-    setSpeakingQuestionId(q.id);
-    window.speechSynthesis.speak(utterance);
+      const utterance = new SpeechSynthesisUtterance(parts.join(" "));
+      utterance.lang = "id-ID";
+      utterance.rate = 0.96;
+      utterance.onend = () => setSpeakingQuestionId(null);
+      utterance.onerror = () => {
+        setSpeakingQuestionId(null);
+        showSpeechFeedback("Audio pembacaan soal belum tersedia di perangkat ini.");
+      };
+      setSpeakingQuestionId(q.id);
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      setSpeakingQuestionId(null);
+      showSpeechFeedback("Audio pembacaan soal belum tersedia di perangkat ini.");
+    }
   };
 
   const answeredCount = questions.filter((q) =>
@@ -338,10 +355,19 @@ export default function CbtExamWorkspace({
         </div>
       </div>
 
-      {/* Error banner if any */}
-      {errorMsg && (
-        <div className="mx-4 sm:mx-6 mt-4 p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700">
-          {errorMsg}
+      {/* Error banner or speech notice if any */}
+      {(errorMsg || speechNotice) && (
+        <div className="mx-4 sm:mx-6 mt-4 space-y-2">
+          {errorMsg && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700">
+              {errorMsg}
+            </div>
+          )}
+          {speechNotice && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800">
+              {speechNotice}
+            </div>
+          )}
         </div>
       )}
 
@@ -911,7 +937,7 @@ export default function CbtExamWorkspace({
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <button
               type="button"
-              disabled={currentIndex === 0}
+              disabled={pageStartIdx === 0 || questions.length === 0}
               onClick={onPrev}
               className="px-5 py-2.5 rounded-full bg-gradient-to-r from-[#0A47B5] to-[#176AF0] hover:from-[#083B99] hover:to-[#1258CC] disabled:opacity-45 text-white font-bold text-xs sm:text-sm shadow-md flex items-center gap-2 transition cursor-pointer whitespace-nowrap"
             >
