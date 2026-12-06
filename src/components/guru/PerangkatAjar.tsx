@@ -63,17 +63,21 @@ import GeneratorSoalLKPD from "./GeneratorSoalLKPD";
 import ProtaView from "./ProtaView";
 import PromesView from "./PromesView";
 import { renderAsync as renderDocxAsync } from "docx-preview";
-import { LOGO_WAY_KANAN } from "../../assets/logoWayKananBase64";
 import {
   saveFileToIndexedDB,
   getFileFromIndexedDB,
+  deleteFileFromIndexedDB,
   parseDocx,
   parseExcel,
+  parsePptx,
+  dataUrlToBlobUrl,
   fileToDataUrl,
   fileToArrayBuffer,
   fileToText,
   printPerangkatDocument,
-  base64ToArrayBuffer
+  base64ToArrayBuffer,
+  ParsedSlide,
+  ParsedSheet
 } from "../../lib/fileStorage";
 import { useOnlineStatus } from "../../hooks/useOnlineStatus";
 
@@ -621,13 +625,8 @@ export default function PerangkatAjarView({
     fileData?: string;
     fileName?: string;
     textContent?: string;
-    parsedSheets?: {
-      name: string;
-      data: string[][];
-      html?: string;
-      colCount?: number;
-      rowCount?: number;
-    }[];
+    parsedSheets?: ParsedSheet[];
+    parsedSlides?: ParsedSlide[];
   }>({
     kategori: "Modul Ajar",
     judul: "",
@@ -642,39 +641,177 @@ export default function PerangkatAjarView({
 
   // Edit item state
   const [editingItem, setEditingItem] = useState<PerangkatAjar | null>(null);
+  const [editUploadName, setEditUploadName] = useState<string>("");
 
   // Delete modal state
   const [deletingItem, setDeletingItem] = useState<PerangkatAjar | null>(null);
 
   // Document Viewer Modal State (for PDF, PowerPoint, Word, Excel, Video, Canva)
   const [previewDocument, setPreviewDocument] = useState<PerangkatAjar | null>(null);
-  const [pdfPage, setPdfPage] = useState<number>(1);
+  const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
+  const [videoBlobUrl, setVideoBlobUrl] = useState<string | null>(null);
   const [pdfZoom, setPdfZoom] = useState<number>(100);
   const [pptCurrentSlide, setPptCurrentSlide] = useState<number>(0);
   const [pptIsPlaying, setPptIsPlaying] = useState<boolean>(false);
   const [excelActiveSheet, setExcelActiveSheet] = useState<number>(0);
-  const [excelSearchTerm, setExcelSearchTerm] = useState<string>("");
   const [excelViewMode, setExcelViewMode] = useState<"formatted" | "grid">("formatted");
-  const [docZoom, setDocZoom] = useState<number>(100);
 
-  // Print Configuration States for A4 Compliance
+  // Print Configuration States for A4 Compliance (default false so ONLY uploaded file prints)
   const [printOrientation, setPrintOrientation] = useState<"portrait" | "landscape" | "auto">("auto");
-  const [includeKopPrint, setIncludeKopPrint] = useState<boolean>(true);
+  const [includeKopPrint, setIncludeKopPrint] = useState<boolean>(false);
+
+  // Toast feedback state
+  const [fileToast, setFileToast] = useState<string | null>(null);
+  const showFileToast = (msg: string) => {
+    setFileToast(msg);
+    setTimeout(() => setFileToast(null), 4000);
+  };
 
   // docx-preview rendering states for Word fidelity
   const [docxRendered, setDocxRendered] = useState<boolean>(false);
   const [docxLoading, setDocxLoading] = useState<boolean>(false);
   const docxContainerRef = useRef<HTMLDivElement>(null);
 
+  // Determine exact viewer type purely from actual uploaded file data / extension / mediaType (NEVER from title words)
+  const detectViewerKind = (
+    doc: PerangkatAjar
+  ): "image" | "video" | "pdf" | "excel" | "ppt" | "text" | "word" | "canva" => {
+    const ext = doc.fileName?.split(".").pop()?.toLowerCase() || "";
+    if (doc.fileData?.startsWith("data:image/") || ["png", "jpg", "jpeg", "webp", "gif"].includes(ext)) {
+      return "image";
+    }
+    if (
+      doc.fileData?.startsWith("data:video/") ||
+      ["mp4", "mkv", "webm", "mov", "avi"].includes(ext) ||
+      doc.mediaType === "Video"
+    ) {
+      return "video";
+    }
+    if (doc.fileData?.startsWith("data:application/pdf") || ext === "pdf") {
+      return "pdf";
+    }
+    if ((doc.parsedSheets && doc.parsedSheets.length > 0) || ["xlsx", "xls", "csv"].includes(ext) || doc.mediaType === "Excel") {
+      return "excel";
+    }
+    if ((doc.parsedSlides && doc.parsedSlides.length > 0) || ["pptx", "ppt"].includes(ext) || doc.mediaType === "PPT") {
+      return "ppt";
+    }
+    if (["txt", "md"].includes(ext) || doc.fileData?.startsWith("data:text/")) {
+      return "text";
+    }
+    if (["docx", "doc"].includes(ext) || doc.mediaType === "Word") {
+      return "word";
+    }
+    if (doc.mediaType === "Canva") {
+      return "canva";
+    }
+    return "pdf";
+  };
+
+  // Hydrate full file payload from IndexedDB and parse missing derived views if needed
+  const hydratePerangkatItem = async (item: PerangkatAjar): Promise<PerangkatAjar> => {
+    let hydrated: PerangkatAjar = { ...item };
+
+    if (!hydrated.fileData) {
+      try {
+        const cached = await getFileFromIndexedDB(item.id);
+        if (cached) {
+          hydrated = {
+            ...hydrated,
+            fileData: cached.dataUrl || hydrated.fileData,
+            textContent: hydrated.textContent || cached.textContent,
+            parsedSheets:
+              hydrated.parsedSheets && hydrated.parsedSheets.length > 0
+                ? hydrated.parsedSheets
+                : cached.parsedSheets,
+            parsedSlides:
+              hydrated.parsedSlides && hydrated.parsedSlides.length > 0
+                ? hydrated.parsedSlides
+                : cached.parsedSlides,
+            fileName: hydrated.fileName || cached.fileName
+          };
+        }
+      } catch (err) {
+        console.warn("Gagal mengambil berkas dari IndexedDB:", err);
+      }
+    }
+
+    // Parse on-the-fly if binary fileData exists but parsed representation is missing
+    if (hydrated.fileData && hydrated.fileData.startsWith("data:")) {
+      const ext = hydrated.fileName?.split(".").pop()?.toLowerCase() || "";
+      try {
+        if (
+          (hydrated.mediaType === "Excel" || ["xlsx", "xls", "csv"].includes(ext)) &&
+          (!hydrated.parsedSheets || hydrated.parsedSheets.length === 0)
+        ) {
+          const buf = base64ToArrayBuffer(hydrated.fileData);
+          hydrated.parsedSheets = parseExcel(buf);
+        } else if (
+          (hydrated.mediaType === "PPT" || ext === "pptx") &&
+          (!hydrated.parsedSlides || hydrated.parsedSlides.length === 0)
+        ) {
+          const buf = base64ToArrayBuffer(hydrated.fileData);
+          hydrated.parsedSlides = await parsePptx(buf);
+        } else if (
+          (hydrated.mediaType === "Word" || ext === "docx") &&
+          !hydrated.textContent &&
+          ext !== "doc"
+        ) {
+          const buf = base64ToArrayBuffer(hydrated.fileData);
+          hydrated.textContent = await parseDocx(buf);
+        }
+      } catch (err) {
+        console.warn("Gagal memproses ulang isi file:", err);
+      }
+    }
+
+    return hydrated;
+  };
+
+  // Manage Blob URLs for PDF and Video previews reliably
+  useEffect(() => {
+    if (previewDocument?.fileData && previewDocument.fileData.startsWith("data:application/pdf")) {
+      const url = dataUrlToBlobUrl(previewDocument.fileData, "application/pdf");
+      setPdfBlobUrl(url);
+      return () => URL.revokeObjectURL(url);
+    }
+    setPdfBlobUrl(null);
+  }, [previewDocument?.id, previewDocument?.fileData]);
+
+  useEffect(() => {
+    if (previewDocument?.fileData && previewDocument.fileData.startsWith("data:video/")) {
+      const url = dataUrlToBlobUrl(previewDocument.fileData, "video/mp4");
+      setVideoBlobUrl(url);
+      return () => URL.revokeObjectURL(url);
+    }
+    setVideoBlobUrl(null);
+  }, [previewDocument?.id, previewDocument?.fileData]);
+
+  // Auto-advance PPTX slides if playing
+  useEffect(() => {
+    if (!previewDocument || !pptIsPlaying) return;
+    const totalSlides = previewDocument.parsedSlides?.length || 0;
+    if (totalSlides <= 1) {
+      setPptIsPlaying(false);
+      return;
+    }
+    const timer = setInterval(() => {
+      setPptCurrentSlide((prev) => (prev + 1 >= totalSlides ? 0 : prev + 1));
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [previewDocument, pptIsPlaying]);
+
   // Effect to render high-fidelity Word documents using docx-preview
   useEffect(() => {
-    if (
+    const isWordDocx =
       previewDocument &&
-      previewDocument.mediaType === "Word" &&
+      detectViewerKind(previewDocument) === "word" &&
+      !previewDocument.fileName?.toLowerCase().endsWith(".doc") &&
       previewDocument.fileData &&
       previewDocument.fileData.startsWith("data:") &&
-      docxContainerRef.current
-    ) {
+      docxContainerRef.current;
+
+    if (isWordDocx && docxContainerRef.current) {
       let cancelled = false;
       setDocxLoading(true);
       setDocxRendered(false);
@@ -817,18 +954,23 @@ export default function PerangkatAjarView({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newItem.judul || !newItem.bab) {
-      alert("Harap lengkapi judul dan nama bab/lingkup materi!");
+      showFileToast("Harap lengkapi judul dan nama bab/lingkup materi!");
       return;
     }
     const newId = "pa-" + Date.now();
+    const safeUrl =
+      newItem.downloadUrl && !newItem.downloadUrl.startsWith("data:")
+        ? newItem.downloadUrl
+        : "#";
+
     const createdItem: PerangkatAjar = {
       id: newId,
       kategori: newItem.kategori,
       judul: newItem.judul,
       bab: newItem.bab,
       deskripsi: newItem.deskripsi,
-      fileSize: newItem.kategori === "Media Pembelajaran" && newItem.mediaType === "Video" ? "Link Eksternal" : newItem.fileSize,
-      downloadUrl: newItem.downloadUrl || "#",
+      fileSize: newItem.kategori === "Media Pembelajaran" && newItem.mediaType === "Video" && !newItem.fileData ? "Link Eksternal" : newItem.fileSize,
+      downloadUrl: safeUrl,
       mediaType: newItem.mediaType,
       kelas: newItem.kelas,
       semester: newItem.semester,
@@ -836,15 +978,22 @@ export default function PerangkatAjarView({
       fileName: newItem.fileName,
       textContent: newItem.textContent,
       parsedSheets: newItem.parsedSheets,
+      parsedSlides: newItem.parsedSlides,
       uploadedAt: new Date().toISOString()
     };
 
     // Save to IndexedDB for permanent storage of large file payload
-    if (newItem.fileData || newItem.textContent || (newItem.parsedSheets && newItem.parsedSheets.length > 0)) {
+    if (
+      newItem.fileData ||
+      newItem.textContent ||
+      (newItem.parsedSheets && newItem.parsedSheets.length > 0) ||
+      (newItem.parsedSlides && newItem.parsedSlides.length > 0)
+    ) {
       saveFileToIndexedDB(newId, {
         dataUrl: newItem.fileData,
         textContent: newItem.textContent,
         parsedSheets: newItem.parsedSheets,
+        parsedSlides: newItem.parsedSlides,
         fileName: newItem.fileName
       }).catch((err) => console.warn("Gagal menyimpan ke IndexedDB:", err));
     }
@@ -853,7 +1002,8 @@ export default function PerangkatAjarView({
     setIsAdding(false);
     setUploadFileName("");
     setUploadProgress(null);
-    
+    showFileToast(`Arsip "${createdItem.judul}" berhasil disimpan!`);
+
     // Reset to default
     setNewItem({
       kategori: "Modul Ajar",
@@ -868,10 +1018,9 @@ export default function PerangkatAjarView({
     });
   };
 
-  // Open Preview with IndexedDB auto-retrieval
+  // Open Preview with IndexedDB auto-retrieval & real-file detection
   const handleOpenPreview = async (item: PerangkatAjar) => {
     setPreviewDocument(item);
-    setPdfPage(1);
     setPdfZoom(100);
     setPptCurrentSlide(0);
     setPptIsPlaying(false);
@@ -879,40 +1028,22 @@ export default function PerangkatAjarView({
     setExcelViewMode("formatted");
     setDocxRendered(false);
 
-    // Auto-detect optimal A4 orientation
-    if (item.mediaType === "Excel" || item.judul.toLowerCase().includes("xls") || item.judul.toLowerCase().includes("kktp")) {
-      const firstSheet = item.parsedSheets?.[0];
+    const hydrated = await hydratePerangkatItem(item);
+    setPreviewDocument((prev) => (prev && prev.id === item.id ? hydrated : prev));
+
+    // Auto-detect optimal A4 orientation from actual spreadsheet columns
+    const kind = detectViewerKind(hydrated);
+    if (kind === "excel") {
+      const firstSheet = hydrated.parsedSheets?.[0];
       const colCount = firstSheet?.colCount || (firstSheet?.data?.[0]?.length ?? 6);
       setPrintOrientation(colCount > 6 ? "landscape" : "portrait");
     } else {
       setPrintOrientation("portrait");
     }
-
-    // If item doesn't have fileData or parsed content in memory, check IndexedDB
-    if (!item.fileData && !item.textContent && (!item.parsedSheets || item.parsedSheets.length === 0)) {
-      try {
-        const cached = await getFileFromIndexedDB(item.id);
-        if (cached) {
-          setPreviewDocument((prev) =>
-            prev && prev.id === item.id
-              ? {
-                  ...prev,
-                  fileData: cached.dataUrl || prev.fileData,
-                  textContent: cached.textContent || prev.textContent,
-                  parsedSheets: cached.parsedSheets || prev.parsedSheets,
-                  fileName: cached.fileName || prev.fileName
-                }
-              : prev
-          );
-        }
-      } catch (err) {
-        console.warn("Gagal mengambil berkas dari IndexedDB:", err);
-      }
-    }
   };
 
-  // Print document with official Kop Surat and A4 auto-fit
-  const handlePrintCurrentDocument = (
+  // Print ONLY the actual uploaded file content (hydrates from IndexedDB cleanly before printing)
+  const handlePrintCurrentDocument = async (
     docToPrint?: PerangkatAjar,
     options?: {
       orientation?: "portrait" | "landscape" | "auto";
@@ -921,34 +1052,44 @@ export default function PerangkatAjarView({
       includeKop?: boolean;
     }
   ) => {
-    const doc = docToPrint || previewDocument;
-    if (!doc) return;
+    const rawDoc = docToPrint || previewDocument;
+    if (!rawDoc) return;
 
-    const targetSheetIndex = options?.activeSheetIndex ?? excelActiveSheet;
+    const hydratedDoc = await hydratePerangkatItem(rawDoc);
+    const targetSheetIndex = options?.activeSheetIndex ?? (previewDocument?.id === hydratedDoc.id ? excelActiveSheet : 0);
     let customHtml = options?.customHtml;
 
-    // For Word documents, if docx-preview rendered HTML is available and not customized, use it
-    if (!customHtml && doc.mediaType === "Word" && docxRendered && docxContainerRef.current) {
-      customHtml = docxContainerRef.current.innerHTML;
+    // For Word .docx documents: use rendered docx-preview DOM if currently open for this item, else parsed HTML
+    if (!customHtml && detectViewerKind(hydratedDoc) === "word") {
+      if (previewDocument?.id === hydratedDoc.id && docxRendered && docxContainerRef.current) {
+        customHtml = docxContainerRef.current.innerHTML;
+      } else if (hydratedDoc.textContent) {
+        customHtml = hydratedDoc.textContent;
+      }
     }
 
-    printPerangkatDocument(doc, {
+    const printed = printPerangkatDocument(hydratedDoc, {
       orientation: options?.orientation || printOrientation,
       activeSheetIndex: targetSheetIndex,
       customHtml,
       includeKop: options?.includeKop !== undefined ? options.includeKop : includeKopPrint
     });
+
+    if (!printed) {
+      showFileToast(`Berkas "${hydratedDoc.judul}" belum memiliki file yang diupload untuk dicetak.`);
+    }
   };
 
-  // Real file download helper
-  const handleDownloadFile = (target: PerangkatAjar | string) => {
-    let item: PerangkatAjar | undefined;
+  // Real file download helper (hydrates from IndexedDB if needed)
+  const handleDownloadFile = async (target: PerangkatAjar | string) => {
+    let rawItem: PerangkatAjar | undefined;
     if (typeof target === "string") {
-      item = items.find((i) => i.judul === target) || (previewDocument?.judul === target ? previewDocument : undefined);
+      rawItem = items.find((i) => i.judul === target) || (previewDocument?.judul === target ? previewDocument : undefined);
     } else {
-      item = target;
+      rawItem = target;
     }
-    const docTitle = item?.judul || (typeof target === "string" ? target : "Dokumen Perangkat Ajar");
+    const docTitle = rawItem?.judul || (typeof target === "string" ? target : "Dokumen Perangkat Ajar");
+    const item = rawItem ? await hydratePerangkatItem(rawItem) : undefined;
 
     if (item?.fileData && item.fileData.startsWith("data:")) {
       const a = document.createElement("a");
@@ -976,6 +1117,9 @@ export default function PerangkatAjarView({
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
+    } else {
+      showFileToast(`Berkas "${docTitle}" belum diunggah. Silakan unggah file melalui tombol Edit.`);
+      return;
     }
 
     setDownloadNotification(docTitle);
@@ -992,16 +1136,33 @@ export default function PerangkatAjarView({
     e.preventDefault();
     if (editingItem) {
       if (!editingItem.judul || !editingItem.bab) {
-        alert("Judul dan bab tidak boleh kosong!");
+        showFileToast("Judul dan bab tidak boleh kosong!");
         return;
+      }
+      if (
+        editingItem.fileData ||
+        editingItem.textContent ||
+        (editingItem.parsedSheets && editingItem.parsedSheets.length > 0) ||
+        (editingItem.parsedSlides && editingItem.parsedSlides.length > 0)
+      ) {
+        saveFileToIndexedDB(editingItem.id, {
+          dataUrl: editingItem.fileData,
+          textContent: editingItem.textContent,
+          parsedSheets: editingItem.parsedSheets,
+          parsedSlides: editingItem.parsedSlides,
+          fileName: editingItem.fileName
+        }).catch((err) => console.warn("Gagal menyimpan update ke IndexedDB:", err));
       }
       onEditItem(editingItem);
       setEditingItem(null);
+      setEditUploadName("");
+      showFileToast(`Perubahan dokumen "${editingItem.judul}" berhasil disimpan!`);
     }
   };
 
   const handleDeleteConfirm = () => {
     if (deletingItem) {
+      deleteFileFromIndexedDB(deletingItem.id).catch(() => {});
       onDeleteItem(deletingItem.id);
       setDeletingItem(null);
     }
@@ -1195,86 +1356,129 @@ export default function PerangkatAjarView({
     }
   };
 
-  const processUploadedFile = async (file: File) => {
+  const extractFilePayload = async (file: File) => {
     const fileName = file.name;
-    const sizeInMB = (file.size / (1024 * 1024)).toFixed(2) + " MB";
-    const extension = fileName.split(".").pop()?.toLowerCase();
+    const sizeInMB =
+      file.size >= 1024 * 1024
+        ? (file.size / (1024 * 1024)).toFixed(2) + " MB"
+        : Math.max(1, Math.round(file.size / 1024)) + " KB";
+    const extension = fileName.split(".").pop()?.toLowerCase() || "";
+    const lowerName = fileName.toLowerCase();
 
-    // Map extension to media type
     let determinedType: "PDF" | "PPT" | "Word" | "Excel" | "Video" | "Canva" = "PDF";
-    let determinedCategory: "CP_ATP" | "Modul Ajar" | "Media Pembelajaran" | "KKTP" | "PROTA" | "PROMES" = "Modul Ajar";
-
     if (extension === "ppt" || extension === "pptx") {
       determinedType = "PPT";
-      determinedCategory = "Media Pembelajaran";
     } else if (extension === "doc" || extension === "docx") {
       determinedType = "Word";
-      determinedCategory = "Modul Ajar";
     } else if (extension === "xls" || extension === "xlsx" || extension === "csv") {
       determinedType = "Excel";
-      determinedCategory = "KKTP";
-    } else if (extension === "mp4" || extension === "mkv" || extension === "avi" || extension === "mov") {
+    } else if (["mp4", "mkv", "avi", "mov", "webm"].includes(extension)) {
       determinedType = "Video";
-      determinedCategory = "Media Pembelajaran";
-    } else if (fileName.toLowerCase().includes("prota") || fileName.toLowerCase().includes("program tahunan") || fileName.toLowerCase().includes("tahunan")) {
+    }
+
+    let determinedCategory: "CP_ATP" | "Modul Ajar" | "Media Pembelajaran" | "KKTP" | "PROTA" | "PROMES" =
+      determinedType === "PPT" || determinedType === "Video"
+        ? "Media Pembelajaran"
+        : determinedType === "Excel"
+        ? "KKTP"
+        : "Modul Ajar";
+
+    if (lowerName.includes("prota") || lowerName.includes("program tahunan") || lowerName.includes("tahunan")) {
       determinedCategory = "PROTA";
-    } else if (fileName.toLowerCase().includes("promes") || fileName.toLowerCase().includes("program semester")) {
+    } else if (lowerName.includes("promes") || lowerName.includes("program semester")) {
       determinedCategory = "PROMES";
-    } else if (fileName.toLowerCase().includes("atp") || fileName.toLowerCase().includes("cp")) {
+    } else if (lowerName.includes("atp") || lowerName.includes("cp_") || lowerName.includes("cp ")) {
       determinedCategory = "CP_ATP";
-    } else if (fileName.toLowerCase().includes("kktp") || fileName.toLowerCase().includes("kriteria")) {
+    } else if (lowerName.includes("kktp") || lowerName.includes("kriteria")) {
       determinedCategory = "KKTP";
     }
 
-    setUploadFileName(fileName);
-    setUploadProgress(15);
-
-    let dataUrl = "";
+    const dataUrl = await fileToDataUrl(file);
     let textContent = "";
-    let parsedSheets: { name: string; data: string[][] }[] = [];
+    let parsedSheets: ParsedSheet[] = [];
+    let parsedSlides: ParsedSlide[] = [];
+
+    if (extension === "docx") {
+      const arrayBuffer = await fileToArrayBuffer(file);
+      textContent = await parseDocx(arrayBuffer);
+    } else if (extension === "xlsx" || extension === "xls" || extension === "csv") {
+      const arrayBuffer = await fileToArrayBuffer(file);
+      parsedSheets = parseExcel(arrayBuffer);
+    } else if (extension === "pptx") {
+      const arrayBuffer = await fileToArrayBuffer(file);
+      parsedSlides = await parsePptx(arrayBuffer);
+    } else if (extension === "txt" || extension === "md") {
+      textContent = await fileToText(file);
+    }
+
+    return {
+      fileName,
+      sizeInMB,
+      determinedType,
+      determinedCategory,
+      dataUrl,
+      textContent,
+      parsedSheets,
+      parsedSlides
+    };
+  };
+
+  const processUploadedFile = async (file: File) => {
+    setUploadFileName(file.name);
+    setUploadProgress(20);
 
     try {
-      setUploadProgress(30);
-      dataUrl = await fileToDataUrl(file);
+      setUploadProgress(50);
+      const parsed = await extractFilePayload(file);
+      setUploadProgress(100);
 
-      if (extension === "docx") {
-        setUploadProgress(60);
-        const arrayBuffer = await fileToArrayBuffer(file);
-        textContent = await parseDocx(arrayBuffer);
-      } else if (extension === "doc") {
-        setUploadProgress(60);
-        textContent = `<div class="p-4 bg-blue-50 border border-blue-200 text-blue-900 rounded-xl space-y-2">
-          <p class="font-bold">📄 Dokumen Microsoft Word: ${fileName}</p>
-          <p class="text-xs">Format biner Word (.doc) telah terunggah dengan aman dan siap diunduh atau dicetak secara resmi dengan Kop Surat UPT SMPN 2 Rebang Tangkas.</p>
-        </div>`;
-      } else if (extension === "xlsx" || extension === "xls" || extension === "csv") {
-        setUploadProgress(65);
-        const arrayBuffer = await fileToArrayBuffer(file);
-        parsedSheets = parseExcel(arrayBuffer);
-      } else if (extension === "txt" || extension === "md") {
-        setUploadProgress(65);
-        textContent = await fileToText(file);
-      }
-      setUploadProgress(95);
+      setNewItem((prev) => ({
+        ...prev,
+        judul: parsed.fileName.substring(0, parsed.fileName.lastIndexOf(".")) || parsed.fileName,
+        fileSize: parsed.sizeInMB,
+        mediaType: parsed.determinedType,
+        kategori: parsed.determinedCategory,
+        downloadUrl: prev.downloadUrl && prev.downloadUrl.startsWith("http") ? prev.downloadUrl : "#",
+        fileData: parsed.dataUrl,
+        fileName: parsed.fileName,
+        textContent: parsed.textContent,
+        parsedSheets: parsed.parsedSheets,
+        parsedSlides: parsed.parsedSlides
+      }));
     } catch (err) {
       console.warn("Gagal mengekstrak berkas unggahan:", err);
+      setUploadProgress(null);
+      showFileToast("Gagal membaca isi berkas yang diunggah.");
     }
+  };
 
-    setUploadProgress(100);
-
-    // Set state values
-    setNewItem((prev) => ({
-      ...prev,
-      judul: fileName.substring(0, fileName.lastIndexOf(".")) || fileName,
-      fileSize: sizeInMB,
-      mediaType: determinedType,
-      kategori: determinedCategory,
-      downloadUrl: dataUrl || "#",
-      fileData: dataUrl,
-      fileName: fileName,
-      textContent: textContent,
-      parsedSheets: parsedSheets
-    }));
+  const handleEditFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !editingItem) return;
+    try {
+      const parsed = await extractFilePayload(file);
+      setEditUploadName(parsed.fileName);
+      setEditingItem((prev) =>
+        prev
+          ? {
+              ...prev,
+              fileSize: parsed.sizeInMB,
+              mediaType: parsed.determinedType,
+              fileData: parsed.dataUrl,
+              fileName: parsed.fileName,
+              textContent: parsed.textContent,
+              parsedSheets: parsed.parsedSheets,
+              parsedSlides: parsed.parsedSlides,
+              downloadUrl: prev.downloadUrl && prev.downloadUrl.startsWith("http") ? prev.downloadUrl : "#"
+            }
+          : null
+      );
+      showFileToast(`Berkas "${parsed.fileName}" siap disimpan!`);
+    } catch (err) {
+      console.warn("Gagal membaca file pada mode edit:", err);
+      showFileToast("Gagal memproses berkas yang dipilih.");
+    }
+    e.target.value = "";
   };
 
   const handleDrop = (e: React.DragEvent) => {
@@ -1291,6 +1495,7 @@ export default function PerangkatAjarView({
     if (e.target.files && e.target.files[0]) {
       processUploadedFile(e.target.files[0]);
     }
+    e.target.value = "";
   };
 
   const getIconForType = (type?: string) => {
@@ -1345,7 +1550,13 @@ export default function PerangkatAjarView({
 
   return (
     <div className="space-y-6">
-      {/* Download Alert notification */}
+      {/* Toast & Download Alert notification */}
+      {fileToast && (
+        <div className="fixed bottom-16 right-5 z-[60] bg-slate-900 text-amber-300 text-xs px-4 py-3 rounded-xl shadow-2xl flex items-center gap-2 border border-amber-500/40 animate-slideUp">
+          <Info className="w-4 h-4 text-amber-400 shrink-0" />
+          <span className="font-semibold">{fileToast}</span>
+        </div>
+      )}
       {downloadNotification && (
         <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white text-xs px-4 py-3 rounded-xl shadow-2xl flex items-center gap-2 border border-slate-800 animate-slideUp">
           <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -2046,14 +2257,11 @@ export default function PerangkatAjarView({
                         <span>Buka &amp; Baca</span>
                       </button>
 
-                      {/* Tombol Cetak Dokumen Resmi Langsung */}
+                      {/* Tombol Cetak Dokumen Langsung */}
                       <button
-                        onClick={() => {
-                          handleOpenPreview(item);
-                          setTimeout(() => handlePrintCurrentDocument(item), 200);
-                        }}
+                        onClick={() => handlePrintCurrentDocument(item)}
                         className="px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-amber-300 text-[11px] font-extrabold rounded-lg flex items-center gap-1 transition shadow-sm cursor-pointer border border-emerald-600"
-                        title="Cetak Berkas Ini Langsung dengan Kop Resmi"
+                        title="Cetak Berkas yang Diupload"
                       >
                         <Printer className="w-3.5 h-3.5 text-amber-300" />
                         <span>Cetak</span>
@@ -2102,7 +2310,7 @@ export default function PerangkatAjarView({
                         </a>
                       ) : (
                         <button
-                          onClick={() => handleDownloadSimulation(item.judul)}
+                          onClick={() => handleDownloadFile(item)}
                           className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold rounded-lg border border-emerald-100/50 flex items-center gap-1 transition"
                         >
                           <Download className="w-3 h-3 text-emerald-600" />
@@ -2329,10 +2537,34 @@ export default function PerangkatAjarView({
                 />
               </div>
 
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wide mb-1">
+                  Upload / Ganti Berkas File Asli (PDF, Word, Excel, PPTX, Gambar, Teks)
+                </label>
+                <div className="flex items-center gap-2">
+                  <label className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-xs font-bold cursor-pointer flex items-center gap-1.5 transition">
+                    <UploadCloud className="w-4 h-4" />
+                    <span>Pilih File Baru</span>
+                    <input
+                      type="file"
+                      onChange={handleEditFileChange}
+                      className="hidden"
+                      accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.ppt,.pptx,.txt,.md,.png,.jpg,.jpeg,.webp,.mp4,.mkv"
+                    />
+                  </label>
+                  <span className="text-[11px] text-slate-500 truncate flex-1 font-medium">
+                    {editUploadName || editingItem.fileName || "Belum ada file terunggah"}
+                  </span>
+                </div>
+              </div>
+
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setEditingItem(null)}
+                  onClick={() => {
+                    setEditingItem(null);
+                    setEditUploadName("");
+                  }}
                   className="px-4 py-2 border border-slate-200 text-slate-600 text-xs font-bold rounded-lg hover:bg-slate-100 transition"
                 >
                   Batal
@@ -2719,544 +2951,263 @@ export default function PerangkatAjarView({
         </div>
       )}
 
-      {/* ==================== MODAL PRATINJAU DOKUMEN (PDF, POWERPOINT, WORD, EXCEL) ==================== */}
-      {previewDocument && (
-        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md p-2 sm:p-4 md:p-6 overflow-y-auto flex items-center justify-center animate-in fade-in duration-200">
-          <div className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-5xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
-            
-            {/* Modal Top Bar */}
-            <div className="px-4 py-3 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="p-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-200 shrink-0">
-                  {getIconForType(previewDocument.mediaType)}
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="px-2 py-0.5 bg-blue-600 text-white text-[10px] font-black rounded-md uppercase tracking-wider">
-                      {previewDocument.mediaType || "PDF"}
-                    </span>
-                    <span className="px-2 py-0.5 bg-emerald-950 text-emerald-400 border border-emerald-800 text-[10px] font-bold rounded-md">
-                      {previewDocument.kategori}
-                    </span>
-                    <span className="text-[10px] text-slate-400 font-semibold">
-                      Kelas {getItemKelas(previewDocument)} • Semester {getItemSemester(previewDocument)}
-                    </span>
+      {/* ==================== MODAL PRATINJAU DOKUMEN (MEMBACA DATA FILE ASLI YANG DIUPLOAD) ==================== */}
+      {previewDocument && (() => {
+        const viewerKind = detectViewerKind(previewDocument);
+        const realSlides = previewDocument.parsedSlides || [];
+        const activeSlide = realSlides[pptCurrentSlide] || realSlides[0];
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md p-2 sm:p-4 md:p-6 overflow-y-auto flex items-center justify-center animate-in fade-in duration-200">
+            <div className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-5xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+              {/* Modal Top Bar */}
+              <div className="px-4 py-3 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="p-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-200 shrink-0">
+                    {getIconForType(previewDocument.mediaType)}
                   </div>
-                  <h3 className="text-xs sm:text-sm font-black text-white truncate mt-0.5">
-                    {previewDocument.judul}
-                  </h3>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2 py-0.5 bg-blue-600 text-white text-[10px] font-black rounded-md uppercase tracking-wider">
+                        {previewDocument.fileName?.split(".").pop()?.toUpperCase() || previewDocument.mediaType || "PDF"}
+                      </span>
+                      <span className="px-2 py-0.5 bg-emerald-950 text-emerald-400 border border-emerald-800 text-[10px] font-bold rounded-md">
+                        {previewDocument.kategori}
+                      </span>
+                      <span className="text-[10px] text-slate-400 font-semibold">
+                        Kelas {getItemKelas(previewDocument)} • Semester {getItemSemester(previewDocument)}
+                      </span>
+                    </div>
+                    <h3 className="text-xs sm:text-sm font-black text-white truncate mt-0.5">
+                      {previewDocument.fileName || previewDocument.judul}
+                    </h3>
+                  </div>
                 </div>
-              </div>
 
-              {/* Action Buttons */}
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  onClick={() => handlePrintCurrentDocument(previewDocument)}
-                  className="px-3.5 py-1.5 bg-emerald-700 hover:bg-emerald-600 text-amber-300 rounded-lg text-xs font-bold flex items-center gap-1.5 transition border border-emerald-600 shadow-sm cursor-pointer"
-                  title="Cetak Dokumen Resmi A4"
-                >
-                  <Printer className="w-4 h-4 text-amber-300" />
-                  <span>Cetak Dokumen</span>
-                </button>
-
-                <button
-                  onClick={() => handleDownloadFile(previewDocument)}
-                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition shadow-md cursor-pointer"
-                  title="Unduh File Perangkat Ajar"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Unduh Berkas</span>
-                </button>
-
-                {previewDocument.downloadUrl && previewDocument.downloadUrl !== "#" && (
-                  <a
-                    href={previewDocument.downloadUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition"
-                    title="Buka Tautan Asli"
+                {/* Action Buttons */}
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    onClick={() => handlePrintCurrentDocument(previewDocument)}
+                    className="px-3.5 py-1.5 bg-emerald-700 hover:bg-emerald-600 text-amber-300 rounded-lg text-xs font-bold flex items-center gap-1.5 transition border border-emerald-600 shadow-sm cursor-pointer"
+                    title="Cetak Isi File yang Diupload"
                   >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Buka Tautan</span>
-                  </a>
-                )}
+                    <Printer className="w-4 h-4 text-amber-300" />
+                    <span>Cetak Dokumen</span>
+                  </button>
 
-                <button
-                  onClick={() => setPreviewDocument(null)}
-                  className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition cursor-pointer"
-                  title="Tutup Modal Pratinjau"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+                  <button
+                    onClick={() => handleDownloadFile(previewDocument)}
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition shadow-md cursor-pointer"
+                    title="Unduh File Perangkat Ajar"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Unduh Berkas</span>
+                  </button>
+
+                  {previewDocument.downloadUrl &&
+                    previewDocument.downloadUrl !== "#" &&
+                    !previewDocument.downloadUrl.startsWith("data:") && (
+                      <a
+                        href={previewDocument.downloadUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition"
+                        title="Buka Tautan Asli"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Buka Tautan</span>
+                      </a>
+                    )}
+
+                  <button
+                    onClick={() => setPreviewDocument(null)}
+                    className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition cursor-pointer"
+                    title="Tutup Modal Pratinjau"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
               </div>
-            </div>
 
-            {/* Modal Body Viewers */}
-            <div className="flex-1 overflow-y-auto p-3 sm:p-5 bg-slate-950 text-slate-100">
-              {/* 1. POWERPOINT / PPT VIEWER */}
-              {(previewDocument.mediaType === "PPT" || previewDocument.judul.toLowerCase().includes("ppt") || previewDocument.judul.toLowerCase().includes("slide")) ? (
-                <div className="space-y-4">
-                  {/* Presentation Control Bar */}
-                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <div className="flex items-center gap-2">
-                      <span className="font-extrabold text-amber-400 flex items-center gap-1">
-                        <Presentation className="w-4 h-4" /> Presentasi PowerPoint
+              {/* Modal Body Viewers */}
+              <div className="flex-1 overflow-y-auto p-3 sm:p-5 bg-slate-950 text-slate-100">
+                {/* 1. IMAGE VIEWER */}
+                {viewerKind === "image" && previewDocument.fileData ? (
+                  <div className="space-y-3">
+                    <div className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between text-xs">
+                      <span className="font-bold text-emerald-400">
+                        🖼️ Berkas Gambar: {previewDocument.fileName || previewDocument.judul}
                       </span>
-                      <span className="text-slate-500">•</span>
-                      <span className="text-slate-300 font-medium">Slide {pptCurrentSlide + 1} dari 6</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={() => setPdfZoom(Math.max(50, pdfZoom - 10))}
+                          className="p-1 bg-slate-800 hover:bg-slate-700 text-white rounded-lg cursor-pointer"
+                          title="Zoom Out"
+                        >
+                          <ZoomOut className="w-4 h-4" />
+                        </button>
+                        <span className="text-xs font-mono font-bold px-1">{pdfZoom}%</span>
+                        <button
+                          onClick={() => setPdfZoom(Math.min(180, pdfZoom + 10))}
+                          className="p-1 bg-slate-800 hover:bg-slate-700 text-white rounded-lg cursor-pointer"
+                          title="Zoom In"
+                        >
+                          <ZoomIn className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
-
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => setPptCurrentSlide(Math.max(0, pptCurrentSlide - 1))}
-                        disabled={pptCurrentSlide === 0}
-                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white rounded-lg font-bold flex items-center gap-1 transition cursor-pointer"
-                      >
-                        <ChevronLeft className="w-4 h-4" /> Prev
-                      </button>
-                      <button
-                        onClick={() => setPptCurrentSlide(Math.min(5, pptCurrentSlide + 1))}
-                        disabled={pptCurrentSlide === 5}
-                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white rounded-lg font-bold flex items-center gap-1 transition cursor-pointer"
-                      >
-                        Next <ChevronRight className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={() => setPptIsPlaying(!pptIsPlaying)}
-                        className={`px-3 py-1 rounded-lg font-bold flex items-center gap-1 transition cursor-pointer ${pptIsPlaying ? "bg-amber-500 text-slate-950" : "bg-slate-800 text-slate-200 hover:bg-slate-700"}`}
-                      >
-                        {pptIsPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                        <span>{pptIsPlaying ? "Jeda Slide" : "Putar Slide"}</span>
-                      </button>
+                    <div className="flex justify-center p-4 bg-slate-900 rounded-xl max-h-[620px] overflow-auto">
+                      <img
+                        src={previewDocument.fileData}
+                        alt={previewDocument.fileName || previewDocument.judul}
+                        style={{ transform: `scale(${pdfZoom / 100})`, transformOrigin: "top center" }}
+                        className="max-h-[560px] w-auto object-contain rounded-lg shadow-xl transition-transform"
+                      />
                     </div>
                   </div>
+                ) : viewerKind === "ppt" ? (
+                  /* 2. POWERPOINT (.PPTX / .PPT) REAL SLIDE VIEWER */
+                  <div className="space-y-4">
+                    {realSlides.length > 0 && activeSlide ? (
+                      <>
+                        <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                          <div className="flex items-center gap-2">
+                            <span className="font-extrabold text-amber-400 flex items-center gap-1">
+                              <Presentation className="w-4 h-4" /> {previewDocument.fileName || previewDocument.judul}
+                            </span>
+                            <span className="text-slate-500">•</span>
+                            <span className="text-slate-300 font-medium">
+                              Slide {pptCurrentSlide + 1} dari {realSlides.length}
+                            </span>
+                          </div>
 
-                  {/* Slide Stage Canvas */}
-                  <div className="relative aspect-video w-full bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-950 rounded-2xl p-6 sm:p-10 border border-slate-800 shadow-2xl flex flex-col justify-between overflow-hidden">
-                    {/* Background Graphic Watermark */}
-                    <div className="absolute -right-16 -bottom-16 w-80 h-80 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
-                    
-                    {/* Slide Header */}
-                    <div className="flex items-center justify-between border-b border-white/10 pb-3">
-                      <div className="flex items-center gap-2">
-                        <span className="px-2.5 py-0.5 bg-amber-500 text-slate-950 font-black text-[10px] rounded-md uppercase">
-                          Slide {pptCurrentSlide + 1}
-                        </span>
-                        <span className="text-xs font-bold text-amber-200">
-                          {previewDocument.bab}
-                        </span>
-                      </div>
-                      <span className="text-[10px] font-mono text-slate-400">
-                        UPT SMPN 2 REBANG TANGKAS • PAI FASE D
-                      </span>
-                    </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              onClick={() => setPptCurrentSlide(Math.max(0, pptCurrentSlide - 1))}
+                              disabled={pptCurrentSlide === 0}
+                              className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white rounded-lg font-bold flex items-center gap-1 transition cursor-pointer"
+                            >
+                              <ChevronLeft className="w-4 h-4" /> Prev
+                            </button>
+                            <button
+                              onClick={() => setPptCurrentSlide(Math.min(realSlides.length - 1, pptCurrentSlide + 1))}
+                              disabled={pptCurrentSlide >= realSlides.length - 1}
+                              className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white rounded-lg font-bold flex items-center gap-1 transition cursor-pointer"
+                            >
+                              Next <ChevronRight className="w-4 h-4" />
+                            </button>
+                            {realSlides.length > 1 && (
+                              <button
+                                onClick={() => setPptIsPlaying(!pptIsPlaying)}
+                                className={`px-3 py-1 rounded-lg font-bold flex items-center gap-1 transition cursor-pointer ${
+                                  pptIsPlaying ? "bg-amber-500 text-slate-950" : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                                }`}
+                              >
+                                {pptIsPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                                <span>{pptIsPlaying ? "Jeda" : "Putar"}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
 
-                    {/* Dynamic Slide Content by Slide Index */}
-                    <div className="my-auto py-4 space-y-3">
-                      {pptCurrentSlide === 0 && (
-                        <div className="text-center space-y-4 max-w-2xl mx-auto py-4">
-                          <span className="inline-block px-3 py-1 bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-extrabold rounded-full">
-                            PRESENTASI MEDIA PEMBELAJARAN DIGITAL
-                          </span>
-                          <h2 className="text-2xl sm:text-3xl font-black text-white leading-tight tracking-tight">
-                            {previewDocument.judul}
-                          </h2>
-                          <p className="text-xs sm:text-sm text-slate-300 max-w-lg mx-auto leading-relaxed">
-                            {previewDocument.deskripsi || "Media tayang interaktif untuk mendukung proses belajar mengajar PAI & Budi Pekerti SMP Kurikulum Merdeka."}
+                        {/* Actual Slide Content Extracted From Uploaded PPTX */}
+                        <div className="bg-white text-slate-900 rounded-2xl p-6 sm:p-10 border border-slate-200 shadow-2xl min-h-[340px] flex flex-col justify-between">
+                          <div className="flex items-center justify-between border-b border-slate-200 pb-3 text-xs">
+                            <span className="px-2.5 py-0.5 bg-amber-500 text-slate-950 font-black rounded uppercase">
+                              Slide {activeSlide.slideNumber}
+                            </span>
+                            <span className="text-slate-500 font-semibold truncate max-w-md">
+                              {previewDocument.fileName || previewDocument.judul}
+                            </span>
+                          </div>
+
+                          <div className="my-auto py-6 space-y-4">
+                            <h2 className="text-xl sm:text-2xl font-black text-slate-900 leading-snug">
+                              {activeSlide.title}
+                            </h2>
+                            {activeSlide.lines.length > 0 ? (
+                              <ul className="space-y-2 text-sm text-slate-700 list-disc pl-5 leading-relaxed">
+                                {activeSlide.lines.map((line, idx) => (
+                                  <li key={idx}>{line}</li>
+                                ))}
+                              </ul>
+                            ) : (
+                              <p className="text-xs text-slate-400 italic">Tidak ada teks tambahan pada slide ini.</p>
+                            )}
+                          </div>
+
+                          <div className="border-t border-slate-200 pt-3 flex items-center justify-between text-[11px] text-slate-500 font-semibold">
+                            <span>Slide {pptCurrentSlide + 1} / {realSlides.length}</span>
+                            <span>{previewDocument.fileSize}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                          {realSlides.map((sl, idx) => (
+                            <button
+                              key={idx}
+                              onClick={() => setPptCurrentSlide(idx)}
+                              className={`px-3 py-2 rounded-xl text-xs font-extrabold shrink-0 transition border cursor-pointer ${
+                                pptCurrentSlide === idx
+                                  ? "bg-amber-500 text-slate-950 border-amber-400 shadow-md"
+                                  : "bg-slate-900 text-slate-400 border-slate-800 hover:bg-slate-800 hover:text-white"
+                              }`}
+                            >
+                              Slide {sl.slideNumber}
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-4">
+                        <Presentation className="w-12 h-12 text-amber-400 mx-auto" />
+                        <div className="space-y-1">
+                          <h3 className="text-sm font-black text-white">
+                            {previewDocument.fileData
+                              ? `File PowerPoint "${previewDocument.fileName || previewDocument.judul}" Terunggah`
+                              : "File PowerPoint Belum Diunggah"}
+                          </h3>
+                          <p className="text-xs text-slate-400 max-w-md mx-auto">
+                            {previewDocument.fileData
+                              ? "Format biner .ppt lama tidak dapat diekstrak langsung di browser. Silakan unduh berkas untuk membukanya atau unggah dalam format .pptx."
+                              : "Belum ada file presentasi yang diupload pada dokumen ini. Silakan upload file .pptx melalui tombol Edit."}
                           </p>
-                          <div className="pt-2 text-xs font-bold text-amber-400">
-                            Disusun oleh: Guru Mata Pelajaran PAI & Budi Pekerti
-                          </div>
                         </div>
-                      )}
-
-                      {pptCurrentSlide === 1 && (
-                        <div className="space-y-4 text-left">
-                          <h3 className="text-xl font-black text-amber-300 border-l-4 border-amber-500 pl-3">
-                            Peta Konsep & Tujuan Pembelajaran (ATP)
-                          </h3>
-                          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2">
-                            <div className="bg-slate-900/80 p-3.5 rounded-xl border border-slate-800 space-y-1">
-                              <span className="text-[10px] font-bold text-amber-400 uppercase">Fokus 1</span>
-                              <h4 className="text-xs font-bold text-white">Pemahaman Konsep & Dalil</h4>
-                              <p className="text-[11px] text-slate-400 leading-relaxed">Memahami dasar hukum Islam, ayat Al-Qur'an dan Hadits terkait materi.</p>
-                            </div>
-                            <div className="bg-slate-900/80 p-3.5 rounded-xl border border-slate-800 space-y-1">
-                              <span className="text-[10px] font-bold text-amber-400 uppercase">Fokus 2</span>
-                              <h4 className="text-xs font-bold text-white">Praktik & Tata Cara</h4>
-                              <p className="text-[11px] text-slate-400 leading-relaxed">Menerapkan tata cara ibadah dan perilaku akhlak terpuji secara mandiri.</p>
-                            </div>
-                            <div className="bg-slate-900/80 p-3.5 rounded-xl border border-slate-800 space-y-1">
-                              <span className="text-[10px] font-bold text-amber-400 uppercase">Fokus 3</span>
-                              <h4 className="text-xs font-bold text-white">Hikmah & Budi Pekerti</h4>
-                              <p className="text-[11px] text-slate-400 leading-relaxed">Meneladani ketaatan dan menumbuhkan profil pelajar Pancasila di sekolah.</p>
-                            </div>
-                          </div>
+                        <div className="flex justify-center gap-2 pt-1">
+                          {previewDocument.fileData && (
+                            <button
+                              onClick={() => handleDownloadFile(previewDocument)}
+                              className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black rounded-lg flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Download className="w-4 h-4" /> Unduh File PPT
+                            </button>
+                          )}
+                          <button
+                            onClick={() => {
+                              const target = previewDocument;
+                              setPreviewDocument(null);
+                              setEditingItem(target);
+                            }}
+                            className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold rounded-lg flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <UploadCloud className="w-4 h-4" /> Upload / Ganti File
+                          </button>
                         </div>
-                      )}
-
-                      {pptCurrentSlide === 2 && (
-                        <div className="space-y-4 text-left">
-                          <h3 className="text-xl font-black text-amber-300 border-l-4 border-amber-500 pl-3">
-                            Inti Pembahasan & Ketentuan Pokok
-                          </h3>
-                          <div className="bg-slate-900/90 p-4 rounded-xl border border-slate-800 space-y-2">
-                            <ul className="space-y-2 text-xs sm:text-sm text-slate-200">
-                              <li className="flex items-start gap-2">
-                                <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                                <span><strong>Definisi & Syarat:</strong> Ketentuan wajib yang harus dipenuhi oleh setiap peserta didik sesuai syariat Islam.</span>
-                              </li>
-                              <li className="flex items-start gap-2">
-                                <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                                <span><strong>Rukun & Tata Cara:</strong> Tahapan urut (tertib) dalam pelaksanaan ibadah maupun penerapan perilaku terpuji.</span>
-                              </li>
-                              <li className="flex items-start gap-2">
-                                <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                                <span><strong>Hal-hal yang Membatalkan / Menggugurkan:</strong> Pemahaman hal larangan agar pelaksanaan ibadah sah dan berkah.</span>
-                              </li>
-                            </ul>
-                          </div>
-                        </div>
-                      )}
-
-                      {pptCurrentSlide === 3 && (
-                        <div className="space-y-3 text-left">
-                          <h3 className="text-xl font-black text-amber-300 border-l-4 border-amber-500 pl-3">
-                            Dalil Naqli Al-Qur'an & Hadits
-                          </h3>
-                          <div className="bg-slate-900/90 p-4 rounded-xl border border-amber-500/30 text-center space-y-3">
-                            <p className="text-xl sm:text-2xl font-serif text-amber-200 leading-loose" dir="rtl">
-                              يَٰٓأَيُّهَا الَّذِينَ ءَامَنُوا۟ إِذَا قُمْتُمْ إِلَى الصَّلَوٰةِ فَاغْسِلُوا۟ وُجُوهَكُمْ وَأَيْدِيَكُمْ إِلَى الْمَرَافِقِ
-                            </p>
-                            <div className="h-px bg-slate-800 w-3/4 mx-auto" />
-                            <p className="text-xs sm:text-sm text-slate-300 italic font-medium">
-                              "Wahai orang-orang yang beriman! Apabila kamu hendak melaksanakan salat, maka basuhlah wajahmu dan tanganmu sampai ke siku..." (QS. Al-Ma'idah: 6)
-                            </p>
-                          </div>
-                        </div>
-                      )}
-
-                      {pptCurrentSlide === 4 && (
-                        <div className="space-y-3 text-left">
-                          <h3 className="text-xl font-black text-amber-300 border-l-4 border-amber-500 pl-3">
-                            Aktivitas Kelompok & Studi Kasus
-                          </h3>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div className="bg-slate-900/80 p-3.5 rounded-xl border border-slate-800 space-y-1">
-                              <span className="text-[10px] font-bold text-emerald-400 uppercase">Tugas Diskusi A</span>
-                              <p className="text-xs text-slate-300">Diskusi kelompok mengenai penerapan kejujuran dan disiplin ibadah dalam kehidupan sekolah.</p>
-                            </div>
-                            <div className="bg-slate-900/80 p-3.5 rounded-xl border border-slate-800 space-y-1">
-                              <span className="text-[10px] font-bold text-emerald-400 uppercase">Tugas Diskusi B</span>
-                              <p className="text-xs text-slate-300">Praktik peragaan bersama tata cara ibadah secara bergantian antarkelompok.</p>
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {pptCurrentSlide === 5 && (
-                        <div className="space-y-4 text-center py-2">
-                          <span className="px-3 py-1 bg-emerald-500/20 text-emerald-300 text-xs font-bold rounded-full">
-                            KESIMPULAN & REFLEKSI AKHIR
+                      </div>
+                    )}
+                  </div>
+                ) : viewerKind === "word" ? (
+                  /* 3. MICROSOFT WORD (.DOCX / .DOC) REAL FILE VIEWER */
+                  <div className="space-y-4">
+                    <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-extrabold text-blue-400 flex items-center gap-1.5 text-sm">
+                            <FileText className="w-4 h-4" /> Dokumen Word ({previewDocument.fileName || previewDocument.judul})
                           </span>
-                          <h3 className="text-2xl font-black text-white">
-                            Rangkuman Materi & Evaluasi Formatif
-                          </h3>
-                          <p className="text-xs sm:text-sm text-slate-300 max-w-xl mx-auto leading-relaxed">
-                            Mari kita biasakan mengamalkan pembelajaran PAI ini dalam ibadah harian dan pergaulan sesama teman di sekolah maupun masyarakat.
-                          </p>
-                          <button
-                            onClick={() => handleDownloadSimulation(previewDocument.judul)}
-                            className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-xl transition inline-flex items-center gap-1.5 shadow-lg cursor-pointer"
-                          >
-                            <Download className="w-4 h-4" /> Unduh File PPT Lengkap
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Slide Footer */}
-                    <div className="flex items-center justify-between border-t border-white/10 pt-3 text-[10px] text-slate-400 font-medium">
-                      <span>Modul Media Ajar Digital PAI SMP</span>
-                      <span>Halaman Slide {pptCurrentSlide + 1} / 6</span>
-                    </div>
-                  </div>
-
-                  {/* Thumbnail Bar */}
-                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                    {[0, 1, 2, 3, 4, 5].map((idx) => (
-                      <button
-                        key={idx}
-                        onClick={() => setPptCurrentSlide(idx)}
-                        className={`px-3 py-2 rounded-xl text-xs font-extrabold shrink-0 transition border cursor-pointer ${
-                          pptCurrentSlide === idx
-                            ? "bg-amber-500 text-slate-950 border-amber-400 shadow-md"
-                            : "bg-slate-900 text-slate-400 border-slate-800 hover:bg-slate-800 hover:text-white"
-                        }`}
-                      >
-                        Slide {idx + 1}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : (previewDocument.mediaType === "Word" || previewDocument.judul.toLowerCase().includes("doc") || previewDocument.judul.toLowerCase().includes("rpp") || previewDocument.judul.toLowerCase().includes("modul")) ? (
-                /* 2. MICROSOFT WORD (.DOC / .DOCX) VIEWER */
-                <div className="space-y-4">
-                  {/* Word Ribbon Toolbar with A4 Printing Controls */}
-                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-3 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-extrabold text-blue-400 flex items-center gap-1.5 text-sm">
-                          <FileText className="w-4 h-4" /> Microsoft Word (.docx / .doc)
-                        </span>
-                        <span className="text-slate-500">•</span>
-                        <span className="px-2.5 py-0.5 bg-blue-950/80 text-blue-300 border border-blue-800/60 rounded font-semibold text-[11px]">
-                          Susunan Asli &amp; Standar Cetak Kertas A4
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <button
-                          onClick={() =>
-                            handlePrintCurrentDocument(previewDocument, {
-                              orientation: printOrientation,
-                              includeKop: includeKopPrint
-                            })
-                          }
-                          className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-bold flex items-center gap-1.5 transition cursor-pointer shadow-md"
-                          title="Cetak dokumen Word ke kertas A4 dengan tata letak rapi"
-                        >
-                          <Printer className="w-3.5 h-3.5 text-amber-300" /> Cetak Pas Kertas A4
-                        </button>
-                        <button
-                          onClick={() => handleDownloadFile(previewDocument)}
-                          className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg font-bold flex items-center gap-1.5 transition cursor-pointer border border-slate-700"
-                        >
-                          <Download className="w-3.5 h-3.5" /> Unduh .docx
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* A4 Print and Layout Controls */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-[11px] text-slate-300">
-                      <div className="flex items-center gap-3 flex-wrap">
-                        <span className="font-semibold text-slate-400">Orientasi Kertas A4:</span>
-                        <div className="inline-flex bg-slate-950 p-0.5 rounded-lg border border-slate-800">
-                          <button
-                            type="button"
-                            onClick={() => setPrintOrientation("portrait")}
-                            className={`px-2.5 py-1 rounded text-[11px] font-bold transition cursor-pointer ${
-                              printOrientation === "portrait" || printOrientation === "auto"
-                                ? "bg-blue-600 text-white shadow-xs"
-                                : "text-slate-400 hover:text-slate-200"
-                            }`}
-                          >
-                            📄 Potret (Tegak)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPrintOrientation("landscape")}
-                            className={`px-2.5 py-1 rounded text-[11px] font-bold transition cursor-pointer ${
-                              printOrientation === "landscape"
-                                ? "bg-blue-600 text-white shadow-xs"
-                                : "text-slate-400 hover:text-slate-200"
-                            }`}
-                          >
-                            📑 Lanskap (Mendatar)
-                          </button>
                         </div>
 
-                        <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={includeKopPrint}
-                            onChange={(e) => setIncludeKopPrint(e.target.checked)}
-                            className="rounded border-slate-700 text-emerald-500 focus:ring-emerald-500 w-3.5 h-3.5"
-                          />
-                          <span>Sertakan Kop Dinas &amp; Pengesahan Resmi</span>
-                        </label>
-                      </div>
-
-                      {docxRendered && (
-                        <span className="text-emerald-400 font-medium flex items-center gap-1">
-                          <CheckCircle className="w-3.5 h-3.5" /> Tata letak asli naskah Word aktif
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Word Loading Indicator */}
-                  {docxLoading && (
-                    <div className="p-4 bg-blue-950/40 border border-blue-800/60 rounded-xl text-center text-xs text-blue-300 flex items-center justify-center gap-2">
-                      <div className="w-4 h-4 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
-                      <span>Sedang memuat naskah Microsoft Word dengan format asli...</span>
-                    </div>
-                  )}
-
-                  {/* High-Fidelity Word DOM View from docx-preview */}
-                  <div
-                    ref={docxContainerRef}
-                    className={`docx-rendered-view-wrapper w-full overflow-x-auto ${docxRendered ? "block" : "hidden"}`}
-                  />
-
-                  {/* Word A4 Document Paper Canvas Fallback / Structured Layout */}
-                  {(!docxRendered || !previewDocument.fileData?.startsWith("data:")) && (
-                    <div className="bg-white text-slate-900 rounded-xl p-6 sm:p-10 max-w-3xl mx-auto shadow-2xl border border-slate-200 space-y-6 text-left font-sans leading-relaxed">
-                      {/* Kop Surat Resmi */}
-                      <div className="border-b-2 border-slate-900 pb-4">
-                        <div className="flex items-center justify-between gap-4">
-                          <img
-                            src={LOGO_WAY_KANAN}
-                            alt="Logo Kabupaten Way Kanan"
-                            className="w-14 h-auto max-h-18 object-contain shrink-0"
-                          />
-                          <div className="text-center space-y-1 flex-1">
-                            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                              PEMERINTAH KABUPATEN WAY KANAN • DINAS PENDIDIKAN &amp; KEBUDAYAAN
-                            </h4>
-                            <h3 className="text-sm font-black text-slate-900 uppercase tracking-tight">
-                              UPT SMP NEGERI 2 REBANG TANGKAS
-                            </h3>
-                            <p className="text-[10px] text-slate-500 font-semibold">
-                              PERANGKAT AJAR PENDIDIKAN AGAMA ISLAM &amp; BUDI PEKERTI • KURIKULUM MERDEKA
-                            </p>
-                          </div>
-                          <div className="w-14 shrink-0 hidden sm:block" aria-hidden="true" />
-                        </div>
-                      </div>
-
-                      {/* Identitas Dokumen */}
-                      <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 text-xs space-y-2">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-semibold text-slate-800">
-                          <div>
-                            <strong className="text-slate-600">Nama Dokumen:</strong> {previewDocument.judul}
-                          </div>
-                          <div>
-                            <strong className="text-slate-600">Lingkup Bab:</strong> {previewDocument.bab}
-                          </div>
-                          <div>
-                            <strong className="text-slate-600">Sasaran Kelas:</strong> Kelas {getItemKelas(previewDocument)} (Semester {getItemSemester(previewDocument)})
-                          </div>
-                          <div>
-                            <strong className="text-slate-600">Ukuran / Status:</strong> {previewDocument.fileSize} (Tersimpan &amp; Siap Cetak A4)
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Isi Dokumen Word */}
-                      {previewDocument.textContent ? (
-                        <div className="space-y-4 text-xs text-slate-800">
-                          <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-900 text-[11px] font-bold flex items-center justify-between">
-                            <span>✅ Berkas Asli Word Berhasil Dibaca &amp; Siap Cetak</span>
-                            <span className="text-[10px] text-emerald-700 font-normal">Format Tabel &amp; Paragraf Terjaga</span>
-                          </div>
-                          <div
-                            className="prose prose-sm max-w-none text-slate-800 space-y-3 leading-relaxed border-t border-b border-slate-200 py-4 docx-parsed-body overflow-x-auto"
-                            dangerouslySetInnerHTML={{ __html: previewDocument.textContent }}
-                          />
-                        </div>
-                      ) : (
-                        <div className="space-y-4 text-xs text-slate-800">
-                          <div className="space-y-1">
-                            <h4 className="text-xs font-black text-slate-900 uppercase border-b border-slate-200 pb-1">
-                              I. CAPAIAN PEMBELAJARAN &amp; TUJUAN PEMBELAJARAN
-                            </h4>
-                            <p className="leading-relaxed">
-                              Peserta didik mampu memahami dan menerapkan ketentuan syariat Islam, nilai-nilai akhlak terpuji, serta meneladani sejarah peradaban Islam dalam kehidupan sehari-hari dengan penuh tanggung jawab.
-                            </p>
-                          </div>
-
-                          <div className="space-y-1">
-                            <h4 className="text-xs font-black text-slate-900 uppercase border-b border-slate-200 pb-1">
-                              II. RINGKASAN DESKRIPSI PELAKSANAAN
-                            </h4>
-                            <p className="leading-relaxed">
-                              {previewDocument.deskripsi ||
-                                "Modul ini memuat rancangan kegiatan belajar aktif, lembar diskusi siswa, penilaian sikap spiritual dan sosial, serta kisi-kisi asesmen formatif PAI."}
-                            </p>
-                          </div>
-
-                          <div className="space-y-2">
-                            <h4 className="text-xs font-black text-slate-900 uppercase border-b border-slate-200 pb-1">
-                              III. KEGIATAN PEMBELAJARAN
-                            </h4>
-                            <ol className="list-decimal list-inside space-y-1 pl-1 font-medium">
-                              <li>
-                                <strong>Pendahuluan (10 Menit):</strong> Membuka dengan doa bersama, membaca Al-Qur'an surah pendek, dan apersepsi.
-                              </li>
-                              <li>
-                                <strong>Kegiatan Inti (60 Menit):</strong> Mengamati tayangan/materi, diskusi kelompok, presentasi hasil karya siswa, dan penguatan dari guru.
-                              </li>
-                              <li>
-                                <strong>Penutup (10 Menit):</strong> Refleksi bersama, evaluasi singkat, penyampaian tugas rumah, dan doa penutup.
-                              </li>
-                            </ol>
-                          </div>
-
-                          <div className="space-y-1 pt-2">
-                            <h4 className="text-xs font-black text-slate-900 uppercase border-b border-slate-200 pb-1">
-                              IV. ASESMEN &amp; KRITERIA KETERCAPAIAN (KKTP)
-                            </h4>
-                            <p className="leading-relaxed">
-                              Asesmen menggunakan tes tertulis pilihan ganda, tugas unjuk kerja/praktik ibadah, dan penilaian jurnal sikap harian siswa.
-                            </p>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Pengesahan Tanda Tangan */}
-                      <div className="pt-8 border-t border-slate-200 grid grid-cols-2 text-center text-xs text-slate-800 font-semibold">
-                        <div>
-                          <p>Mengetahui,</p>
-                          <p className="font-bold">Kepala UPT SMPN 2 Rebang Tangkas</p>
-                          <div className="h-16" />
-                          <p className="font-black underline">Drs. H. M. YUSUF, M.Pd.</p>
-                          <p className="text-[10px] text-slate-500">NIP. 19680312 199403 1 004</p>
-                        </div>
-                        <div>
-                          <p>Guru Mata Pelajaran PAI,</p>
-                          <p className="font-bold">Pengampu PAI &amp; Budi Pekerti</p>
-                          <div className="h-16" />
-                          <p className="font-black underline">SADIQUL ALIM, S.Pd.I., M.Pd.</p>
-                          <p className="text-[10px] text-slate-500">NIP. 19790917 201407 1 004</p>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ) : (previewDocument.mediaType === "Excel" || previewDocument.judul.toLowerCase().includes("xls") || previewDocument.judul.toLowerCase().includes("kktp") || previewDocument.judul.toLowerCase().includes("matriks")) ? (
-                /* 3. MICROSOFT EXCEL (.XLS / .XLSX) SPREADSHEET VIEWER */
-                <div className="space-y-4">
-                  {/* Excel Ribbon & Formula Bar */}
-                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-3 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-extrabold text-emerald-400 flex items-center gap-1.5 text-sm">
-                          <Table className="w-4 h-4" /> Microsoft Excel (.xlsx / .xls / .csv)
-                        </span>
-                        <span className="text-slate-500">•</span>
-                        <span className="px-2.5 py-0.5 bg-emerald-950/80 text-emerald-300 border border-emerald-800/60 rounded font-semibold text-[11px]">
-                          {previewDocument.parsedSheets && previewDocument.parsedSheets.length > 0
-                            ? `Spreadsheet Aktif (${previewDocument.parsedSheets.length} Lembar Kerja)`
-                            : "Spreadsheet Penilaian & Matriks KKTP PAI"}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <button
-                          onClick={() =>
-                            handlePrintCurrentDocument(previewDocument, {
-                              activeSheetIndex: excelActiveSheet,
-                              orientation: printOrientation,
-                              includeKop: includeKopPrint
-                            })
-                          }
-                          className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-bold flex items-center gap-1.5 transition cursor-pointer shadow-md"
-                          title="Cetak lembar aktif ke kertas A4 dengan susunan proporsional"
-                        >
-                          <Printer className="w-3.5 h-3.5 text-amber-300" /> Cetak Lembar Ini (Pas A4)
-                        </button>
-                        {previewDocument.parsedSheets && previewDocument.parsedSheets.length > 1 && (
+                        <div className="flex items-center gap-2 flex-wrap">
                           <button
                             onClick={() =>
                               handlePrintCurrentDocument(previewDocument, {
@@ -3264,438 +3215,434 @@ export default function PerangkatAjarView({
                                 includeKop: includeKopPrint
                               })
                             }
-                            className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-800/80 rounded-lg font-bold flex items-center gap-1.5 transition cursor-pointer"
+                            className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-bold flex items-center gap-1.5 transition cursor-pointer shadow-md"
                           >
-                            <Printer className="w-3.5 h-3.5" /> Cetak Semua Lembar
-                          </button>
-                        )}
-                        <button
-                          onClick={() => handleDownloadFile(previewDocument)}
-                          className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg font-bold flex items-center gap-1.5 transition cursor-pointer border border-slate-700"
-                        >
-                          <Download className="w-3.5 h-3.5" /> Unduh .xlsx
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* A4 Print and Orientation Controls */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-[11px] text-slate-300">
-                      <div className="flex items-center gap-3 flex-wrap">
-                        <span className="font-semibold text-slate-400">Orientasi Kertas A4:</span>
-                        <div className="inline-flex bg-slate-950 p-0.5 rounded-lg border border-slate-800">
-                          <button
-                            type="button"
-                            onClick={() => setPrintOrientation("portrait")}
-                            className={`px-2.5 py-1 rounded text-[11px] font-bold transition cursor-pointer ${
-                              printOrientation === "portrait"
-                                ? "bg-emerald-600 text-white shadow-xs"
-                                : "text-slate-400 hover:text-slate-200"
-                            }`}
-                          >
-                            📄 Potret
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPrintOrientation("landscape")}
-                            className={`px-2.5 py-1 rounded text-[11px] font-bold transition cursor-pointer ${
-                              printOrientation === "landscape" || printOrientation === "auto"
-                                ? "bg-emerald-600 text-white shadow-xs"
-                                : "text-slate-400 hover:text-slate-200"
-                            }`}
-                          >
-                            📑 Lanskap (Lebar Pas A4)
+                            <Printer className="w-3.5 h-3.5 text-amber-300" /> Cetak Pas Kertas A4
                           </button>
                         </div>
-
-                        <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={includeKopPrint}
-                            onChange={(e) => setIncludeKopPrint(e.target.checked)}
-                            className="rounded border-slate-700 text-emerald-500 focus:ring-emerald-500 w-3.5 h-3.5"
-                          />
-                          <span>Sertakan Kop Dinas &amp; Pengesahan Resmi</span>
-                        </label>
                       </div>
 
-                      {/* Display mode toggle */}
-                      {previewDocument.parsedSheets && previewDocument.parsedSheets.length > 0 && (
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-slate-400">Tampilan:</span>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-[11px] text-slate-300">
+                        <div className="flex items-center gap-3 flex-wrap">
+                          <span className="font-semibold text-slate-400">Orientasi Kertas A4:</span>
                           <div className="inline-flex bg-slate-950 p-0.5 rounded-lg border border-slate-800">
                             <button
                               type="button"
-                              onClick={() => setExcelViewMode("formatted")}
-                              className={`px-2 py-0.5 rounded text-[10.5px] font-bold transition cursor-pointer ${
-                                excelViewMode === "formatted"
-                                  ? "bg-slate-700 text-white"
+                              onClick={() => setPrintOrientation("portrait")}
+                              className={`px-2.5 py-1 rounded text-[11px] font-bold transition cursor-pointer ${
+                                printOrientation === "portrait" || printOrientation === "auto"
+                                  ? "bg-blue-600 text-white shadow-xs"
                                   : "text-slate-400 hover:text-slate-200"
                               }`}
                             >
-                              Susunan Asli (Gabungan Sel)
+                              📄 Potret
                             </button>
                             <button
                               type="button"
-                              onClick={() => setExcelViewMode("grid")}
-                              className={`px-2 py-0.5 rounded text-[10.5px] font-bold transition cursor-pointer ${
-                                excelViewMode === "grid"
-                                  ? "bg-slate-700 text-white"
+                              onClick={() => setPrintOrientation("landscape")}
+                              className={`px-2.5 py-1 rounded text-[11px] font-bold transition cursor-pointer ${
+                                printOrientation === "landscape"
+                                  ? "bg-blue-600 text-white shadow-xs"
                                   : "text-slate-400 hover:text-slate-200"
                               }`}
                             >
-                              Kisi Grid
+                              📑 Lanskap
                             </button>
                           </div>
+
+                          <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={includeKopPrint}
+                              onChange={(e) => setIncludeKopPrint(e.target.checked)}
+                              className="rounded border-slate-700 text-emerald-500 focus:ring-emerald-500 w-3.5 h-3.5"
+                            />
+                            <span>Tambahkan Kop Dinas saat Cetak</span>
+                          </label>
+                        </div>
+
+                        {docxRendered && (
+                          <span className="text-emerald-400 font-medium flex items-center gap-1">
+                            <CheckCircle className="w-3.5 h-3.5" /> Tata letak asli file Word aktif
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {docxLoading && (
+                      <div className="p-4 bg-blue-950/40 border border-blue-800/60 rounded-xl text-center text-xs text-blue-300 flex items-center justify-center gap-2">
+                        <div className="w-4 h-4 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
+                        <span>Sedang memuat isi file Word...</span>
+                      </div>
+                    )}
+
+                    {/* High-Fidelity Word DOM View from docx-preview */}
+                    <div
+                      ref={docxContainerRef}
+                      className={`docx-rendered-view-wrapper w-full overflow-x-auto ${docxRendered ? "block" : "hidden"}`}
+                    />
+
+                    {/* Clean Fallback Showing ONLY Parsed Content of Uploaded File (NO fake template text) */}
+                    {!docxRendered && !docxLoading && (
+                      previewDocument.textContent ? (
+                        <div className="bg-white text-slate-900 rounded-xl p-6 sm:p-10 max-w-3xl mx-auto shadow-2xl border border-slate-200 text-left font-sans leading-relaxed">
+                          <div
+                            className="prose prose-sm max-w-none text-slate-800 space-y-3 leading-relaxed docx-parsed-body overflow-x-auto"
+                            dangerouslySetInnerHTML={{ __html: previewDocument.textContent }}
+                          />
+                        </div>
+                      ) : (
+                        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-4">
+                          <FileText className="w-12 h-12 text-blue-400 mx-auto" />
+                          <div className="space-y-1">
+                            <h3 className="text-sm font-black text-white">
+                              {previewDocument.fileData
+                                ? `Berkas Word "${previewDocument.fileName || previewDocument.judul}" Terunggah`
+                                : "File Word Belum Diunggah"}
+                            </h3>
+                            <p className="text-xs text-slate-400 max-w-md mx-auto">
+                              {previewDocument.fileData
+                                ? "Format biner .doc lama tidak mendukung pratinjau langsung di browser. Silakan unduh berkas atau konversi ke .docx agar isi file terbaca langsung."
+                                : "Belum ada file Word yang diupload pada dokumen ini. Silakan unggah file .docx melalui tombol Edit."}
+                            </p>
+                          </div>
+                          <div className="flex justify-center gap-2 pt-1">
+                            {previewDocument.fileData && (
+                              <button
+                                onClick={() => handleDownloadFile(previewDocument)}
+                                className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-lg flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Download className="w-4 h-4" /> Unduh File Word
+                              </button>
+                            )}
+                            <button
+                              onClick={() => {
+                                const target = previewDocument;
+                                setPreviewDocument(null);
+                                setEditingItem(target);
+                              }}
+                              className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold rounded-lg flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <UploadCloud className="w-4 h-4" /> Upload / Ganti File
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    )}
+                  </div>
+                ) : viewerKind === "excel" ? (
+                  /* 4. MICROSOFT EXCEL (.XLSX / .XLS / .CSV) REAL SPREADSHEET VIEWER */
+                  <div className="space-y-4">
+                    <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-extrabold text-emerald-400 flex items-center gap-1.5 text-sm">
+                            <Table className="w-4 h-4" /> {previewDocument.fileName || previewDocument.judul}
+                          </span>
+                          {previewDocument.parsedSheets && previewDocument.parsedSheets.length > 0 && (
+                            <span className="px-2.5 py-0.5 bg-emerald-950/80 text-emerald-300 border border-emerald-800/60 rounded font-semibold text-[11px]">
+                              {previewDocument.parsedSheets.length} Lembar Kerja
+                            </span>
+                          )}
+                        </div>
+
+                        {previewDocument.parsedSheets && previewDocument.parsedSheets.length > 1 && (
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              onClick={() =>
+                                handlePrintCurrentDocument(previewDocument, {
+                                  orientation: printOrientation,
+                                  includeKop: includeKopPrint
+                                })
+                              }
+                              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-800/80 rounded-lg font-bold flex items-center gap-1.5 transition cursor-pointer"
+                            >
+                              <Printer className="w-3.5 h-3.5" /> Cetak Semua Lembar
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-[11px] text-slate-300">
+                        <div className="flex items-center gap-3 flex-wrap">
+                          <span className="font-semibold text-slate-400">Orientasi Kertas A4:</span>
+                          <div className="inline-flex bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                            <button
+                              type="button"
+                              onClick={() => setPrintOrientation("portrait")}
+                              className={`px-2.5 py-1 rounded text-[11px] font-bold transition cursor-pointer ${
+                                printOrientation === "portrait"
+                                  ? "bg-emerald-600 text-white shadow-xs"
+                                  : "text-slate-400 hover:text-slate-200"
+                              }`}
+                            >
+                              📄 Potret
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPrintOrientation("landscape")}
+                              className={`px-2.5 py-1 rounded text-[11px] font-bold transition cursor-pointer ${
+                                printOrientation === "landscape" || printOrientation === "auto"
+                                  ? "bg-emerald-600 text-white shadow-xs"
+                                  : "text-slate-400 hover:text-slate-200"
+                              }`}
+                            >
+                              📑 Lanskap
+                            </button>
+                          </div>
+
+                          <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={includeKopPrint}
+                              onChange={(e) => setIncludeKopPrint(e.target.checked)}
+                              className="rounded border-slate-700 text-emerald-500 focus:ring-emerald-500 w-3.5 h-3.5"
+                            />
+                            <span>Tambahkan Kop Dinas saat Cetak</span>
+                          </label>
+                        </div>
+
+                        {previewDocument.parsedSheets && previewDocument.parsedSheets.length > 0 && (
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-slate-400">Tampilan:</span>
+                            <div className="inline-flex bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                              <button
+                                type="button"
+                                onClick={() => setExcelViewMode("formatted")}
+                                className={`px-2 py-0.5 rounded text-[10.5px] font-bold transition cursor-pointer ${
+                                  excelViewMode === "formatted"
+                                    ? "bg-slate-700 text-white"
+                                    : "text-slate-400 hover:text-slate-200"
+                                }`}
+                              >
+                                Susunan Asli
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setExcelViewMode("grid")}
+                                className={`px-2 py-0.5 rounded text-[10.5px] font-bold transition cursor-pointer ${
+                                  excelViewMode === "grid"
+                                    ? "bg-slate-700 text-white"
+                                    : "text-slate-400 hover:text-slate-200"
+                                }`}
+                              >
+                                Kisi Grid
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {previewDocument.parsedSheets && previewDocument.parsedSheets.length > 0 ? (
+                      <div className="space-y-3">
+                        <div className="flex items-center gap-2 border-b border-slate-800 pb-1 overflow-x-auto">
+                          {previewDocument.parsedSheets.map((sheet, sIdx) => (
+                            <button
+                              key={sIdx}
+                              onClick={() => setExcelActiveSheet(sIdx)}
+                              className={`px-3 py-1.5 rounded-t-lg text-xs font-extrabold whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 ${
+                                excelActiveSheet === sIdx
+                                  ? "bg-emerald-600 text-white border-b-2 border-emerald-400"
+                                  : "bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                              }`}
+                            >
+                              <span>📊 {sheet.name}</span>
+                              <span className="text-[10px] opacity-75 font-normal">
+                                ({sheet.colCount || (sheet.data?.[0]?.length ?? 0)} Kolom)
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+
+                        {(() => {
+                          const currentSheet =
+                            previewDocument.parsedSheets[excelActiveSheet] || previewDocument.parsedSheets[0];
+                          if (!currentSheet) return null;
+
+                          return (
+                            <div className="space-y-2">
+                              {excelViewMode === "formatted" && currentSheet.html ? (
+                                <div
+                                  className="bg-white text-slate-900 rounded-xl border border-slate-300 overflow-x-auto max-h-[520px] shadow-xl p-3 excel-html-wrapper"
+                                  dangerouslySetInnerHTML={{ __html: currentSheet.html }}
+                                />
+                              ) : (
+                                <div className="bg-white text-slate-900 rounded-xl border border-slate-300 overflow-x-auto max-h-[520px] shadow-xl">
+                                  <table className="w-full text-left text-xs border-collapse">
+                                    <tbody>
+                                      {currentSheet.data.map((row, rIdx) => (
+                                        <tr
+                                          key={rIdx}
+                                          className={
+                                            rIdx === 0
+                                              ? "bg-slate-200 font-bold text-slate-800 border-b-2 border-slate-300 sticky top-0"
+                                              : "hover:bg-emerald-50/50 border-b border-slate-200"
+                                          }
+                                        >
+                                          <td className="p-2 border-r border-slate-300 text-center font-bold text-slate-500 bg-slate-100 w-10 shrink-0 sticky left-0">
+                                            {rIdx + 1}
+                                          </td>
+                                          {row.map((cell, cIdx) => (
+                                            <td
+                                              key={cIdx}
+                                              className={`p-2 border-r border-slate-200 whitespace-nowrap ${
+                                                rIdx === 0 ? "font-bold text-slate-900 bg-slate-200" : "text-slate-800"
+                                              }`}
+                                            >
+                                              {String(cell !== undefined && cell !== null ? cell : "")}
+                                            </td>
+                                          ))}
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    ) : (
+                      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-4">
+                        <Table className="w-12 h-12 text-emerald-400 mx-auto" />
+                        <div className="space-y-1">
+                          <h3 className="text-sm font-black text-white">File Excel Belum Diunggah</h3>
+                          <p className="text-xs text-slate-400 max-w-md mx-auto">
+                            Belum ada berkas Excel (.xlsx / .xls / .csv) yang diupload untuk dokumen ini. Silakan upload berkas agar isi tabel asli tampil dan dapat dicetak.
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => {
+                            const target = previewDocument;
+                            setPreviewDocument(null);
+                            setEditingItem(target);
+                          }}
+                          className="px-4 py-2 bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <UploadCloud className="w-4 h-4" /> Upload File Excel
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : viewerKind === "video" ? (
+                  /* 5. VIDEO MEDIA VIEWER */
+                  <div className="space-y-4">
+                    <div className="aspect-video bg-black rounded-2xl overflow-hidden shadow-2xl border border-slate-800 relative flex items-center justify-center">
+                      {videoBlobUrl ? (
+                        <video controls src={videoBlobUrl} className="w-full h-full object-contain bg-black" />
+                      ) : previewDocument.downloadUrl && previewDocument.downloadUrl.includes("youtube.com") ? (
+                        !isOnline ? (
+                          <div className="text-center p-8 space-y-3">
+                            <Video className="w-12 h-12 text-amber-400 mx-auto" />
+                            <h3 className="text-base font-bold text-amber-300">Mode Offline — {previewDocument.judul}</h3>
+                            <p className="text-xs text-slate-300 max-w-md mx-auto leading-relaxed">
+                              Video streaming YouTube membutuhkan koneksi internet.
+                            </p>
+                          </div>
+                        ) : (
+                          <iframe
+                            src={previewDocument.downloadUrl.replace("watch?v=", "embed/")}
+                            className="w-full h-full border-0"
+                            allowFullScreen
+                            title={previewDocument.judul}
+                          />
+                        )
+                      ) : (
+                        <div className="text-center p-8 space-y-3">
+                          <Video className="w-12 h-12 text-rose-500 mx-auto" />
+                          <h3 className="text-base font-bold text-white">{previewDocument.fileName || previewDocument.judul}</h3>
+                          {previewDocument.downloadUrl && previewDocument.downloadUrl !== "#" ? (
+                            <a
+                              href={previewDocument.downloadUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs rounded-xl inline-flex items-center gap-1.5 transition"
+                            >
+                              <ExternalLink className="w-4 h-4" /> Buka Tautan Video
+                            </a>
+                          ) : (
+                            <p className="text-xs text-slate-400">Belum ada file video yang diunggah.</p>
+                          )}
                         </div>
                       )}
                     </div>
                   </div>
-
-                  {/* Sheet Tabs & Table */}
-                  {previewDocument.parsedSheets && previewDocument.parsedSheets.length > 0 ? (
-                    <div className="space-y-3">
-                      {/* Sheet Tabs from Uploaded File */}
-                      <div className="flex items-center gap-2 border-b border-slate-800 pb-1 overflow-x-auto">
-                        {previewDocument.parsedSheets.map((sheet, sIdx) => (
-                          <button
-                            key={sIdx}
-                            onClick={() => setExcelActiveSheet(sIdx)}
-                            className={`px-3 py-1.5 rounded-t-lg text-xs font-extrabold whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 ${
-                              excelActiveSheet === sIdx
-                                ? "bg-emerald-600 text-white border-b-2 border-emerald-400"
-                                : "bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-                            }`}
-                          >
-                            <span>📊 {sheet.name}</span>
-                            <span className="text-[10px] opacity-75 font-normal">
-                              ({sheet.colCount || (sheet.data?.[0]?.length ?? 0)} Kolom)
-                            </span>
-                          </button>
-                        ))}
+                ) : viewerKind === "text" ? (
+                  /* 6. PLAIN TEXT / MARKDOWN FILE VIEWER */
+                  <div className="bg-white text-slate-900 rounded-xl p-6 sm:p-10 max-w-3xl mx-auto shadow-2xl border border-slate-200 text-left">
+                    {previewDocument.textContent ? (
+                      <pre className="whitespace-pre-wrap font-sans text-xs sm:text-sm leading-relaxed text-slate-800 m-0">
+                        {previewDocument.textContent}
+                      </pre>
+                    ) : (
+                      <p className="text-xs text-slate-500 italic">File teks kosong atau belum diunggah.</p>
+                    )}
+                  </div>
+                ) : (
+                  /* 7. PDF & DOCUMENT VIEWER (STRICTLY READS UPLOADED FILE ONLY) */
+                  <div className="space-y-4">
+                    {pdfBlobUrl ? (
+                      <iframe
+                        src={pdfBlobUrl}
+                        className="w-full h-[640px] rounded-xl border border-slate-800 bg-white"
+                        title={previewDocument.fileName || previewDocument.judul}
+                      />
+                    ) : previewDocument.downloadUrl &&
+                      (previewDocument.downloadUrl.startsWith("blob:") ||
+                        (previewDocument.downloadUrl.startsWith("http") && isOnline)) &&
+                      previewDocument.downloadUrl !== "#" ? (
+                      <iframe
+                        src={previewDocument.downloadUrl}
+                        className="w-full h-[640px] rounded-xl border border-slate-800 bg-white"
+                        title={previewDocument.fileName || previewDocument.judul}
+                      />
+                    ) : previewDocument.textContent ? (
+                      <div className="bg-white text-slate-900 rounded-xl p-6 sm:p-10 max-w-3xl mx-auto shadow-2xl border border-slate-200 text-left">
+                        {/<(p|div|table|h[1-6]|ul|ol|li|br)\b/i.test(previewDocument.textContent) ? (
+                          <div
+                            className="prose prose-sm max-w-none text-slate-800 leading-relaxed docx-parsed-body"
+                            dangerouslySetInnerHTML={{ __html: previewDocument.textContent }}
+                          />
+                        ) : (
+                          <pre className="whitespace-pre-wrap font-sans text-xs sm:text-sm leading-relaxed text-slate-800 m-0">
+                            {previewDocument.textContent}
+                          </pre>
+                        )}
                       </div>
-
-                      {/* Active Sheet Table View */}
-                      {(() => {
-                        const currentSheet =
-                          previewDocument.parsedSheets[excelActiveSheet] || previewDocument.parsedSheets[0];
-                        if (!currentSheet) return null;
-
-                        return (
-                          <div className="space-y-2">
-                            <div className="flex items-center justify-between text-xs text-slate-400 px-1">
-                              <span>
-                                📄 Lembar Kerja: <strong className="text-emerald-400">{currentSheet.name}</strong> • Total {currentSheet.rowCount || currentSheet.data.length} Baris data
-                              </span>
-                              <span className="text-emerald-400/90 font-medium">
-                                ✓ Penataan otomatis A4 aktif ({printOrientation === "landscape" ? "Lanskap" : "Potret"})
-                              </span>
-                            </div>
-
-                            {/* Render using exact SheetJS HTML (preserving cell merges and widths) */}
-                            {excelViewMode === "formatted" && currentSheet.html ? (
-                              <div
-                                className="bg-white text-slate-900 rounded-xl border border-slate-300 overflow-x-auto max-h-[520px] shadow-xl p-3 excel-html-wrapper"
-                                dangerouslySetInnerHTML={{ __html: currentSheet.html }}
-                              />
-                            ) : (
-                              /* Fallback 2D Grid with Row Headers */
-                              <div className="bg-white text-slate-900 rounded-xl border border-slate-300 overflow-x-auto max-h-[520px] shadow-xl">
-                                <table className="w-full text-left text-xs border-collapse">
-                                  <tbody>
-                                    {currentSheet.data.map((row, rIdx) => (
-                                      <tr
-                                        key={rIdx}
-                                        className={
-                                          rIdx === 0
-                                            ? "bg-slate-200 font-bold text-slate-800 border-b-2 border-slate-300 sticky top-0"
-                                            : "hover:bg-emerald-50/50 border-b border-slate-200"
-                                        }
-                                      >
-                                        <td className="p-2 border-r border-slate-300 text-center font-bold text-slate-500 bg-slate-100 w-10 shrink-0 sticky left-0">
-                                          {rIdx + 1}
-                                        </td>
-                                        {row.map((cell, cIdx) => (
-                                          <td
-                                            key={cIdx}
-                                            className={`p-2 border-r border-slate-200 whitespace-nowrap ${
-                                              rIdx === 0 ? "font-bold text-slate-900 bg-slate-200" : "text-slate-800"
-                                            }`}
-                                          >
-                                            {String(cell !== undefined && cell !== null ? cell : "")}
-                                          </td>
-                                        ))}
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
-                    </div>
-                  ) : (
-                    <div className="space-y-3">
-                      {/* Sheet Tabs */}
-                      <div className="flex items-center gap-2 border-b border-slate-800 pb-1">
-                        {["📊 Matriks KKTP & Kriteria", "📝 Rekap Nilai Formatif & Sumatif", "📖 Progress Hafalan Juz Amma"].map((tabName, tIdx) => (
-                          <button
-                            key={tIdx}
-                            onClick={() => setExcelActiveSheet(tIdx)}
-                            className={`px-3 py-1.5 rounded-t-lg text-xs font-extrabold transition cursor-pointer ${
-                              excelActiveSheet === tIdx
-                                ? "bg-emerald-600 text-white border-b-2 border-emerald-400"
-                                : "bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-                            }`}
-                          >
-                            {tabName}
-                          </button>
-                        ))}
-                      </div>
-
-                      {/* Excel Interactive Grid Table */}
-                      <div className="bg-white text-slate-900 rounded-xl border border-slate-300 overflow-x-auto shadow-xl">
-                        <table className="w-full text-left text-xs border-collapse">
-                          <thead>
-                            <tr className="bg-slate-200 text-slate-700 font-bold border-b border-slate-300 text-center">
-                              <th className="p-2 border-r border-slate-300 w-12 bg-slate-300">#</th>
-                              <th className="p-2 border-r border-slate-300 w-28">A (NISN)</th>
-                              <th className="p-2 border-r border-slate-300">B (Nama Peserta Didik)</th>
-                              <th className="p-2 border-r border-slate-300 w-24">C (Formatif 1)</th>
-                              <th className="p-2 border-r border-slate-300 w-24">D (Formatif 2)</th>
-                              <th className="p-2 border-r border-slate-300 w-24">E (Sumatif PTS)</th>
-                              <th className="p-2 border-r border-slate-300 w-24">F (Sumatif PAS)</th>
-                              <th className="p-2 border-r border-slate-300 w-24 bg-emerald-100 font-black">G (Rata-Rata)</th>
-                              <th className="p-2 w-32 bg-slate-100 font-black">H (Status KKTP)</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-200 font-medium text-slate-800">
-                            {[
-                              { nisn: "0081234561", nama: "Ahmad Rizky Pratama", f1: 88, f2: 90, pts: 85, pas: 92 },
-                              { nisn: "0081234562", nama: "Aisyah Nabila Putri", f1: 92, f2: 95, pts: 90, pas: 94 },
-                              { nisn: "0081234563", nama: "Bagas Satria Wibowo", f1: 78, f2: 82, pts: 80, pas: 84 },
-                              { nisn: "0081234564", nama: "Citra Dewi Lestari", f1: 85, f2: 88, pts: 86, pas: 89 },
-                              { nisn: "0081234565", nama: "Dimas Anggara", f1: 70, f2: 74, pts: 72, pas: 75 },
-                              { nisn: "0081234566", nama: "Farah Diba", f1: 90, f2: 92, pts: 88, pas: 91 },
-                              { nisn: "0081234567", nama: "Gilang Ramadhan", f1: 84, f2: 86, pts: 85, pas: 87 }
-                            ].map((row, idx) => {
-                              const avg = Math.round((row.f1 + row.f2 + row.pts + row.pas) / 4);
-                              const isTuntas = avg >= 75;
-                              return (
-                                <tr key={idx} className="hover:bg-emerald-50/50 transition">
-                                  <td className="p-2 border-r border-slate-200 text-center font-bold text-slate-500 bg-slate-100">{idx + 1}</td>
-                                  <td className="p-2 border-r border-slate-200 font-mono text-[11px] text-center">{row.nisn}</td>
-                                  <td className="p-2 border-r border-slate-200 font-bold">{row.nama}</td>
-                                  <td className="p-2 border-r border-slate-200 text-center">{row.f1}</td>
-                                  <td className="p-2 border-r border-slate-200 text-center">{row.f2}</td>
-                                  <td className="p-2 border-r border-slate-200 text-center">{row.pts}</td>
-                                  <td className="p-2 border-r border-slate-200 text-center">{row.pas}</td>
-                                  <td className="p-2 border-r border-slate-200 text-center font-black bg-emerald-50 text-emerald-900">{avg}</td>
-                                  <td className="p-2 text-center">
-                                    <span className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${isTuntas ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>
-                                      {isTuntas ? "TUNTAS (≥75)" : "PERLU BIMBINGAN"}
-                                    </span>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ) : previewDocument.mediaType === "Video" ? (
-                /* 4. VIDEO MEDIA VIEWER */
-                <div className="space-y-4">
-                  <div className="aspect-video bg-black rounded-2xl overflow-hidden shadow-2xl border border-slate-800 relative flex items-center justify-center">
-                    {previewDocument.downloadUrl && previewDocument.downloadUrl.includes("youtube.com") ? (
-                      !isOnline ? (
-                        <div className="text-center p-8 space-y-3">
-                          <Video className="w-12 h-12 text-amber-400 mx-auto" />
-                          <h3 className="text-base font-bold text-amber-300">Mode Offline — {previewDocument.judul}</h3>
-                          <p className="text-xs text-slate-300 max-w-md mx-auto leading-relaxed">
-                            Video streaming YouTube membutuhkan koneksi internet. Modul ajar dokumen, LKPD, dan rangkuman materi tetap dapat dibuka dan dicetak offline.
+                    ) : (
+                      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-4">
+                        <FileText className="w-12 h-12 text-emerald-400 mx-auto" />
+                        <div className="space-y-1">
+                          <h3 className="text-sm font-black text-white">File Dokumen Belum Diunggah</h3>
+                          <p className="text-xs text-slate-400 max-w-md mx-auto">
+                            Dokumen "{previewDocument.judul}" belum memiliki berkas yang diupload. Silakan unggah file PDF, Word, Excel, PowerPoint, atau Gambar agar isi aslinya dapat dilihat dan dicetak.
                           </p>
                         </div>
-                      ) : (
-                        <iframe
-                          src={previewDocument.downloadUrl.replace("watch?v=", "embed/")}
-                          className="w-full h-full border-0"
-                          allowFullScreen
-                          title={previewDocument.judul}
-                        />
-                      )
-                    ) : (
-                      <div className="text-center p-8 space-y-3">
-                        <Video className="w-12 h-12 text-rose-500 mx-auto animate-pulse" />
-                        <h3 className="text-base font-bold text-white">{previewDocument.judul}</h3>
-                        <p className="text-xs text-slate-400 max-w-md mx-auto">{previewDocument.deskripsi}</p>
-                        <a
-                          href={previewDocument.downloadUrl !== "#" ? previewDocument.downloadUrl : "https://youtube.com"}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs rounded-xl inline-flex items-center gap-1.5 transition"
+                        <button
+                          onClick={() => {
+                            const target = previewDocument;
+                            setPreviewDocument(null);
+                            setEditingItem(target);
+                          }}
+                          className="px-4 py-2 bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
                         >
-                          <ExternalLink className="w-4 h-4" /> Buka Tautan Video
-                        </a>
+                          <UploadCloud className="w-4 h-4" /> Upload File Sekarang
+                        </button>
                       </div>
                     )}
                   </div>
-                </div>
-              ) : (
-                /* 5. PDF & GENERAL DOCUMENT VIEWER */
-                <div className="space-y-4">
-                  {/* PDF Viewer Controls Bar */}
-                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <div className="flex items-center gap-2">
-                      <span className="font-extrabold text-emerald-400 flex items-center gap-1">
-                        <FileText className="w-4 h-4" /> Dokumen PDF Digital
-                      </span>
-                      <span className="text-slate-500">•</span>
-                      <span className="text-slate-300 font-medium">Halaman {pdfPage} dari 5</span>
-                    </div>
+                )}
+              </div>
 
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => handlePrintCurrentDocument(previewDocument)}
-                        className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-600 text-amber-300 rounded-lg font-bold flex items-center gap-1 transition cursor-pointer shadow-sm"
-                        title="Cetak Dokumen Resmi A4"
-                      >
-                        <Printer className="w-3.5 h-3.5 text-amber-300" /> Cetak Dokumen
-                      </button>
-                      <button
-                        onClick={() => handleDownloadFile(previewDocument)}
-                        className="px-2.5 py-1 bg-blue-600 hover:bg-blue-500 text-white rounded-lg font-bold flex items-center gap-1 transition cursor-pointer shadow-sm"
-                      >
-                        <Download className="w-3.5 h-3.5" /> Unduh Berkas
-                      </button>
-                      <div className="h-4 w-px bg-slate-800 mx-1" />
-                      <button
-                        onClick={() => setPdfPage(Math.max(1, pdfPage - 1))}
-                        disabled={pdfPage === 1}
-                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white rounded-lg font-bold flex items-center gap-1 transition cursor-pointer"
-                      >
-                        <ChevronLeft className="w-4 h-4" /> Prev
-                      </button>
-                      <button
-                        onClick={() => setPdfPage(Math.min(5, pdfPage + 1))}
-                        disabled={pdfPage === 5}
-                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white rounded-lg font-bold flex items-center gap-1 transition cursor-pointer"
-                      >
-                        Next <ChevronRight className="w-4 h-4" />
-                      </button>
-                      <div className="h-4 w-px bg-slate-800 mx-1" />
-                      <button
-                        onClick={() => setPdfZoom(Math.max(50, pdfZoom - 10))}
-                        className="p-1 bg-slate-800 hover:bg-slate-700 text-white rounded-lg transition cursor-pointer"
-                        title="Zoom Out"
-                      >
-                        <ZoomOut className="w-4 h-4" />
-                      </button>
-                      <span className="text-xs font-mono text-slate-300 font-bold px-1">{pdfZoom}%</span>
-                      <button
-                        onClick={() => setPdfZoom(Math.min(150, pdfZoom + 10))}
-                        className="p-1 bg-slate-800 hover:bg-slate-700 text-white rounded-lg transition cursor-pointer"
-                        title="Zoom In"
-                      >
-                        <ZoomIn className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Render Image or iframe if real blob / data URL or external link exists, else render rich A4 Document Canvas */}
-                  {previewDocument.fileData && previewDocument.fileData.startsWith("data:image/") ? (
-                    <div className="flex flex-col items-center justify-center p-4 bg-slate-900 rounded-xl max-h-[600px] overflow-auto">
-                      <img
-                        src={previewDocument.fileData}
-                        alt={previewDocument.judul}
-                        className="max-h-[550px] w-auto object-contain rounded-lg shadow-xl"
-                      />
-                    </div>
-                  ) : (previewDocument.fileData && previewDocument.fileData.startsWith("data:application/pdf")) ||
-                    (previewDocument.downloadUrl &&
-                      (previewDocument.downloadUrl.startsWith("blob:") ||
-                        previewDocument.downloadUrl.startsWith("data:") ||
-                        (previewDocument.downloadUrl.startsWith("http") && isOnline)) &&
-                      previewDocument.downloadUrl !== "#") ? (
-                    <iframe
-                      src={previewDocument.fileData || previewDocument.downloadUrl}
-                      className="w-full h-[600px] rounded-xl border border-slate-800 bg-white"
-                      title={previewDocument.judul}
-                    />
-                  ) : (
-                    <div
-                      style={{ transform: `scale(${pdfZoom / 100})`, transformOrigin: "top center" }}
-                      className="bg-white text-slate-900 rounded-xl p-8 sm:p-12 max-w-3xl mx-auto shadow-2xl border border-slate-200 font-serif leading-relaxed text-left space-y-6 transition-all duration-200"
-                    >
-                      {/* Kop Dokumen PDF */}
-                      <div className="border-b-2 border-slate-900 pb-4">
-                        <div className="flex items-center justify-between gap-4">
-                          <img
-                            src={LOGO_WAY_KANAN}
-                            alt="Logo Kabupaten Way Kanan"
-                            className="w-14 h-auto max-h-18 object-contain shrink-0"
-                          />
-                          <div className="text-center space-y-1 flex-1">
-                            <h4 className="text-xs font-sans font-bold uppercase tracking-widest text-slate-500">
-                              PEMERINTAH KABUPATEN WAY KANAN • DINAS PENDIDIKAN DAN KEBUDAYAAN
-                            </h4>
-                            <h2 className="text-base font-sans font-black text-slate-900 uppercase tracking-tight">
-                              UPT SMP NEGERI 2 REBANG TANGKAS
-                            </h2>
-                            <p className="text-[11px] font-sans text-slate-600 font-medium">
-                              PERANGKAT AJAR DOKUMEN DIGITAL (PDF) • {previewDocument.kategori} • {previewDocument.bab}
-                            </p>
-                          </div>
-                          <div className="w-14 shrink-0 hidden sm:block" aria-hidden="true" />
-                        </div>
-                      </div>
-
-                      <div className="space-y-4 font-sans text-xs text-slate-800">
-                        <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
-                          <h3 className="text-sm font-black text-slate-900">{previewDocument.judul}</h3>
-                          <p className="text-slate-600 leading-relaxed">{previewDocument.deskripsi}</p>
-                          <div className="pt-2 flex flex-wrap gap-4 text-[11px] text-slate-500 font-bold border-t border-slate-200">
-                            <span>Mata Pelajaran: PAI & Budi Pekerti</span>
-                            <span>Kelas: {getItemKelas(previewDocument)}</span>
-                            <span>Semester: {getItemSemester(previewDocument)}</span>
-                            <span>Ukuran: {previewDocument.fileSize}</span>
-                          </div>
-                        </div>
-
-                        <div className="space-y-2 pt-2">
-                          <h4 className="font-black text-slate-900 uppercase border-b border-slate-200 pb-1">
-                            RINGKASAN CAKUPAN MATERI (HALAMAN {pdfPage})
-                          </h4>
-                          <p className="leading-relaxed">
-                            Dokumen ini telah terverifikasi secara resmi oleh Tim Pengembang Kurikulum PAI UPT SMPN 2 Rebang Tangkas. Berisi pedoman pelaksanaan kegiatan pembelajaran, instrumen asesmen formatif, serta rubrik penilaian Kriteria Ketercapaian Tujuan Pembelajaran (KKTP).
-                          </p>
-                          <ul className="list-disc list-inside space-y-1 pl-2 text-slate-700 font-medium">
-                            <li>Panduan pelaksanaan kegiatan pembelajaran tatap muka dan diskusi mandiri.</li>
-                            <li>Teks bacaan, dalil Naqli, dan lembar kerja peserta didik (LKPD) PAI.</li>
-                            <li>Instrumen rubrik observasi sikap dan penilaian harian.</li>
-                          </ul>
-                        </div>
-                      </div>
-
-                      <div className="pt-6 border-t border-slate-200 flex items-center justify-between font-sans text-[10px] text-slate-400 font-bold">
-                        <span>Verified Digital PDF Document • UPT SMPN 2 Rebang Tangkas</span>
-                        <span>Halaman {pdfPage} dari 5</span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Modal Footer */}
-            <div className="p-3 bg-slate-950 border-t border-slate-800 text-center text-[10px] text-slate-500 font-semibold shrink-0">
-              Pratinjau Berkas Administrasi & Perangkat Ajar Digital UPT SMPN 2 Rebang Tangkas
+              {/* Modal Footer */}
+              <div className="p-3 bg-slate-950 border-t border-slate-800 text-center text-[10px] text-slate-500 font-semibold shrink-0">
+                Pratinjau File Asli: {previewDocument.fileName || previewDocument.judul} ({previewDocument.fileSize})
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 
@@ -3769,12 +3716,9 @@ export default function PerangkatAjarView({
 
                       {/* Tombol Cetak Langsung */}
                       <button
-                        onClick={() => {
-                          handleOpenPreview(doc);
-                          setTimeout(() => handlePrintCurrentDocument(doc), 200);
-                        }}
+                        onClick={() => handlePrintCurrentDocument(doc)}
                         className="p-1.5 bg-emerald-100 hover:bg-emerald-200 text-emerald-900 active:scale-90 rounded-md transition duration-150 cursor-pointer"
-                        title="Cetak Berkas Ini dengan Kop Resmi"
+                        title="Cetak Berkas yang Diupload"
                       >
                         <Printer className="w-3 h-3 text-emerald-800" />
                       </button>
@@ -3810,7 +3754,7 @@ export default function PerangkatAjarView({
                         </a>
                       ) : (
                         <button
-                          onClick={() => handleDownloadSimulation(doc.judul)}
+                          onClick={() => handleDownloadFile(doc)}
                           className="p-1.5 bg-emerald-50 hover:bg-emerald-100 active:scale-90 text-emerald-700 rounded-md transition duration-150"
                           title="Unduh Berkas"
                         >

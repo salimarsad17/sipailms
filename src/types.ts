@@ -84,6 +84,11 @@ export interface PerangkatAjar {
     colCount?: number;
     rowCount?: number;
   }[]; // Parsed Excel sheets
+  parsedSlides?: {
+    slideNumber: number;
+    title: string;
+    lines: string[];
+  }[]; // Parsed PPTX slides
   uploadedAt?: string;
 }
 

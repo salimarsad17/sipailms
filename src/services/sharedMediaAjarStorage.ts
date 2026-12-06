@@ -7,15 +7,36 @@ import { supabase } from "../lib/supabase";
 
 export type SharedMediaType = "lms" | "game" | "video";
 
+export type SharedMediaSoalType =
+  | "pilihan_ganda"
+  | "pilihan_ganda_kompleks"
+  | "benar_salah"
+  | "menjodohkan"
+  | "isian_singkat"
+  | "essay";
+
+export interface SharedMediaMatchingPair {
+  id: string;
+  kiri: string;
+  kanan: string;
+}
+
 export interface SharedMediaSoalItem {
   id: string;
-  tipe: "pilihan_ganda" | "essay";
+  tipe: SharedMediaSoalType;
   pertanyaan: string;
   pilihan?: string[];
   kunci?: number;
+  kunciKompleks?: number[];
+  kunciBenarSalah?: "BENAR" | "SALAH";
+  pasanganJodoh?: SharedMediaMatchingPair[];
+  kunciIsian?: string[];
   kunciEssay?: string;
   pembahasan?: string;
   bobotNilai?: number;
+  gambarUrl?: string;
+  dalilArab?: string;
+  dalilTerjemahan?: string;
 }
 
 export interface SharedMediaVideoData {
@@ -63,6 +84,7 @@ export interface SharedMediaSubmission {
   totalPG: number;
   essayAnswers?: Record<string, string>;
   pgAnswers?: Record<string, number>;
+  mixedAnswers?: Record<string, Record<string, any>>;
   watchedVideo?: boolean;
   catatanSiswa?: string;
   submittedAt: string;

@@ -527,7 +527,8 @@ export default function RekapNilai({
 
   const mergedRecords: RekapNilaiTotal[] = useMemo(() => {
     return classStudents.map((st) => {
-      const existing = rekapNilai.find((r) => r.siswaNisn === st.nisn);
+      const cleanNisn = (st.nisn || "").trim();
+      const existing = rekapNilai.find((r) => (r.siswaNisn || "").trim() === cleanNisn);
       if (existing) {
         return {
           ...existing,
@@ -551,29 +552,38 @@ export default function RekapNilai({
     });
   }, [classStudents, rekapNilai]);
 
-  // Ensure any students missing from rekapNilai are automatically registered and saved
+  // Ensure any students missing from rekapNilai are automatically registered and saved in one batch
   useEffect(() => {
     if (!students || students.length === 0) return;
     const existingNisns = new Set(rekapNilai.map((r) => (r.siswaNisn || "").trim()));
+    const missingRecords: RekapNilaiTotal[] = [];
     students.forEach((st, idx) => {
       const cleanNisn = (st.nisn || "").trim();
-      if (!existingNisns.has(cleanNisn)) {
-        const baseScore = 78 + ((idx * 3) % 15);
-        onUpdateNilai({
-          siswaNisn: st.nisn,
-          siswaNama: st.nama,
-          kelasId: st.kelasId,
-          formatifKuis: Math.min(95, baseScore + (idx % 4)),
-          formatifTugas: Math.min(96, baseScore + 2),
-          formatifDiskusi: Math.min(98, baseScore + 4),
-          sumatifPts: Math.min(94, baseScore),
-          sumatifPas: Math.min(95, baseScore + 3),
-          hafalanJuzAmmaScore: Math.min(98, baseScore + 5),
-          praktikSholat: Math.min(97, baseScore + 6),
-          praktikWudhu: Math.min(96, baseScore + 4)
-        });
-      }
+      if (!cleanNisn || existingNisns.has(cleanNisn)) return;
+      existingNisns.add(cleanNisn);
+      const baseScore = 78 + ((idx * 3) % 15);
+      missingRecords.push({
+        siswaNisn: st.nisn,
+        siswaNama: st.nama,
+        kelasId: st.kelasId,
+        formatifKuis: Math.min(95, baseScore + (idx % 4)),
+        formatifTugas: Math.min(96, baseScore + 2),
+        formatifDiskusi: Math.min(98, baseScore + 4),
+        sumatifPts: Math.min(94, baseScore),
+        sumatifPas: Math.min(95, baseScore + 3),
+        hafalanJuzAmmaScore: Math.min(98, baseScore + 5),
+        praktikSholat: Math.min(97, baseScore + 6),
+        praktikWudhu: Math.min(96, baseScore + 4)
+      });
     });
+
+    if (missingRecords.length > 0) {
+      if (onBulkUpdateNilai) {
+        onBulkUpdateNilai(missingRecords);
+      } else {
+        missingRecords.forEach((rec) => onUpdateNilai(rec));
+      }
+    }
   }, [students, rekapNilai]);
 
   const filteredRecords = useMemo(() => {
@@ -616,10 +626,27 @@ export default function RekapNilai({
 
   const handleSaveClick = () => {
     if (editedRecord) {
-      onUpdateNilai(editedRecord);
+      const normalized: RekapNilaiTotal = {
+        ...editedRecord,
+        formatifKuis: clampScore(editedRecord.formatifKuis),
+        formatifTugas: clampScore(editedRecord.formatifTugas),
+        formatifDiskusi: clampScore(editedRecord.formatifDiskusi),
+        sumatifPts: clampScore(editedRecord.sumatifPts),
+        sumatifPas: clampScore(editedRecord.sumatifPas),
+        hafalanJuzAmmaScore: clampScore(editedRecord.hafalanJuzAmmaScore),
+        praktikSholat: clampScore(editedRecord.praktikSholat),
+        praktikWudhu: clampScore(editedRecord.praktikWudhu)
+      };
+      onUpdateNilai(normalized);
+      showRekapToast(`Nilai ${normalized.siswaNama} berhasil disimpan dan disinkronkan!`);
       setEditingStudentNisn(null);
       setEditedRecord(null);
     }
+  };
+
+  const handleCancelEdit = () => {
+    setEditingStudentNisn(null);
+    setEditedRecord(null);
   };
 
   const handleDeleteNilaiClick = (rec: RekapNilaiTotal) => {
@@ -650,31 +677,20 @@ export default function RekapNilai({
   const handleGradeSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedSubmissionId) return;
-    onGradeSubmission(selectedSubmissionId, Number(lmsScore), lmsComment);
+    const clampedScore = clampScore(lmsScore, 85);
+    onGradeSubmission(selectedSubmissionId, clampedScore, lmsComment);
 
-    // Also update this student's rekap record in our mock service
-    const targetSub = submissions.find(s => s.id === selectedSubmissionId);
+    const targetSub = submissions.find((s) => s.id === selectedSubmissionId);
     if (targetSub) {
-      const existingRekap = rekapNilai.find(r => r.siswaNisn === targetSub.siswaNisn);
-      if (existingRekap) {
-        // If they graded 'Latihan Soal Thaharah' or 'Ringkasan Video', it updates formatifTugas
-        const updated = { ...existingRekap };
-        if (
-          targetSub.tugasId === "tugas-2" ||
-          targetSub.tugasId.startsWith("ringkasan-video-") ||
-          targetSub.tugasJudul.toLowerCase().includes("ringkasan")
-        ) {
-          updated.formatifTugas = Number(lmsScore);
-        } else if (targetSub.tugasId === "tugas-1") {
-          updated.hafalanJuzAmmaScore = Number(lmsScore);
-        } else {
-          updated.formatifTugas = Number(lmsScore);
-        }
-        onUpdateNilai(updated);
-      }
+      const targetNisn = (targetSub.siswaNisn || "").trim();
+      const studentObj = students.find((st) => (st.nisn || "").trim() === targetNisn);
+      showRekapToast(
+        `Nilai ${clampedScore} untuk ${studentObj?.nama || targetSub.siswaNama} tersimpan dan tersinkronisasi ke Rekap Nilai!`
+      );
+    } else {
+      showRekapToast("Tugas berhasil dinilai dan tersinkronisasi ke Rekap Nilai!");
     }
 
-    alert("Tugas berhasil dinilai dan tersinkronisasi langsung ke Rekap Nilai!");
     setSelectedSubmissionId("");
     setLmsScore(85);
     setLmsComment("");
@@ -1426,7 +1442,18 @@ export default function RekapNilai({
             <tbody className="divide-y divide-slate-100 font-semibold text-slate-700">
               {filteredRecords.map((rec) => {
                 const isEditing = editingStudentNisn === rec.siswaNisn;
-                const recKhusus = nilaiKhusus.find(nk => nk.siswaNisn === rec.siswaNisn);
+                const recKhusus = nilaiKhusus.find((nk) => (nk.siswaNisn || "").trim() === (rec.siswaNisn || "").trim());
+                const handleEditKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleSaveClick();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    handleCancelEdit();
+                  }
+                };
+                const parseInputScore = (raw: string) =>
+                  raw === "" ? 0 : Math.min(100, Math.max(0, Number(raw)));
 
                 return (
                   <tr key={rec.siswaNisn} className="hover:bg-slate-50/30 transition">
@@ -1446,9 +1473,13 @@ export default function RekapNilai({
                       {isEditing ? (
                         <input
                           type="number"
-                          value={editedRecord?.formatifKuis || 0}
-                          onChange={(e) => setEditedRecord({ ...editedRecord!, formatifKuis: Number(e.target.value) })}
-                          className="w-12 p-1 border border-slate-300 rounded text-center text-xs"
+                          min="0"
+                          max="100"
+                          value={editedRecord?.formatifKuis ?? 0}
+                          onFocus={(e) => e.target.select()}
+                          onKeyDown={handleEditKeyDown}
+                          onChange={(e) => setEditedRecord({ ...editedRecord!, formatifKuis: parseInputScore(e.target.value) })}
+                          className="w-12 p-1 border border-emerald-400 rounded text-center text-xs font-bold bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
                         />
                       ) : (
                         rec.formatifKuis
@@ -1460,9 +1491,13 @@ export default function RekapNilai({
                       {isEditing ? (
                         <input
                           type="number"
-                          value={editedRecord?.formatifTugas || 0}
-                          onChange={(e) => setEditedRecord({ ...editedRecord!, formatifTugas: Number(e.target.value) })}
-                          className="w-12 p-1 border border-slate-300 rounded text-center text-xs"
+                          min="0"
+                          max="100"
+                          value={editedRecord?.formatifTugas ?? 0}
+                          onFocus={(e) => e.target.select()}
+                          onKeyDown={handleEditKeyDown}
+                          onChange={(e) => setEditedRecord({ ...editedRecord!, formatifTugas: parseInputScore(e.target.value) })}
+                          className="w-12 p-1 border border-emerald-400 rounded text-center text-xs font-bold bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
                         />
                       ) : (
                         rec.formatifTugas
@@ -1474,9 +1509,13 @@ export default function RekapNilai({
                       {isEditing ? (
                         <input
                           type="number"
-                          value={editedRecord?.formatifDiskusi || 0}
-                          onChange={(e) => setEditedRecord({ ...editedRecord!, formatifDiskusi: Number(e.target.value) })}
-                          className="w-12 p-1 border border-slate-300 rounded text-center text-xs"
+                          min="0"
+                          max="100"
+                          value={editedRecord?.formatifDiskusi ?? 0}
+                          onFocus={(e) => e.target.select()}
+                          onKeyDown={handleEditKeyDown}
+                          onChange={(e) => setEditedRecord({ ...editedRecord!, formatifDiskusi: parseInputScore(e.target.value) })}
+                          className="w-12 p-1 border border-emerald-400 rounded text-center text-xs font-bold bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
                         />
                       ) : (
                         rec.formatifDiskusi
@@ -1488,9 +1527,13 @@ export default function RekapNilai({
                       {isEditing ? (
                         <input
                           type="number"
-                          value={editedRecord?.sumatifPts || 0}
-                          onChange={(e) => setEditedRecord({ ...editedRecord!, sumatifPts: Number(e.target.value) })}
-                          className="w-12 p-1 border border-slate-300 rounded text-center text-xs"
+                          min="0"
+                          max="100"
+                          value={editedRecord?.sumatifPts ?? 0}
+                          onFocus={(e) => e.target.select()}
+                          onKeyDown={handleEditKeyDown}
+                          onChange={(e) => setEditedRecord({ ...editedRecord!, sumatifPts: parseInputScore(e.target.value) })}
+                          className="w-12 p-1 border border-amber-400 rounded text-center text-xs font-bold bg-white focus:outline-none focus:ring-1 focus:ring-amber-500"
                         />
                       ) : (
                         rec.sumatifPts
@@ -1502,9 +1545,13 @@ export default function RekapNilai({
                       {isEditing ? (
                         <input
                           type="number"
-                          value={editedRecord?.sumatifPas || 0}
-                          onChange={(e) => setEditedRecord({ ...editedRecord!, sumatifPas: Number(e.target.value) })}
-                          className="w-12 p-1 border border-slate-300 rounded text-center text-xs"
+                          min="0"
+                          max="100"
+                          value={editedRecord?.sumatifPas ?? 0}
+                          onFocus={(e) => e.target.select()}
+                          onKeyDown={handleEditKeyDown}
+                          onChange={(e) => setEditedRecord({ ...editedRecord!, sumatifPas: parseInputScore(e.target.value) })}
+                          className="w-12 p-1 border border-amber-400 rounded text-center text-xs font-bold bg-white focus:outline-none focus:ring-1 focus:ring-amber-500"
                         />
                       ) : (
                         rec.sumatifPas
@@ -1516,9 +1563,13 @@ export default function RekapNilai({
                       {isEditing ? (
                         <input
                           type="number"
-                          value={editedRecord?.hafalanJuzAmmaScore || 0}
-                          onChange={(e) => setEditedRecord({ ...editedRecord!, hafalanJuzAmmaScore: Number(e.target.value) })}
-                          className="w-12 p-1 border border-slate-300 rounded text-center text-xs"
+                          min="0"
+                          max="100"
+                          value={editedRecord?.hafalanJuzAmmaScore ?? 0}
+                          onFocus={(e) => e.target.select()}
+                          onKeyDown={handleEditKeyDown}
+                          onChange={(e) => setEditedRecord({ ...editedRecord!, hafalanJuzAmmaScore: parseInputScore(e.target.value) })}
+                          className="w-12 p-1 border border-emerald-400 rounded text-center text-xs font-bold bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
                         />
                       ) : (
                         <div className="flex flex-col items-center">
@@ -1537,9 +1588,13 @@ export default function RekapNilai({
                       {isEditing ? (
                         <input
                           type="number"
-                          value={editedRecord?.praktikSholat || 0}
-                          onChange={(e) => setEditedRecord({ ...editedRecord!, praktikSholat: Number(e.target.value) })}
-                          className="w-12 p-1 border border-slate-300 rounded text-center text-xs"
+                          min="0"
+                          max="100"
+                          value={editedRecord?.praktikSholat ?? 0}
+                          onFocus={(e) => e.target.select()}
+                          onKeyDown={handleEditKeyDown}
+                          onChange={(e) => setEditedRecord({ ...editedRecord!, praktikSholat: parseInputScore(e.target.value) })}
+                          className="w-12 p-1 border border-emerald-400 rounded text-center text-xs font-bold bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
                         />
                       ) : (
                         rec.praktikSholat
@@ -1551,9 +1606,13 @@ export default function RekapNilai({
                       {isEditing ? (
                         <input
                           type="number"
-                          value={editedRecord?.praktikWudhu || 0}
-                          onChange={(e) => setEditedRecord({ ...editedRecord!, praktikWudhu: Number(e.target.value) })}
-                          className="w-12 p-1 border border-slate-300 rounded text-center text-xs"
+                          min="0"
+                          max="100"
+                          value={editedRecord?.praktikWudhu ?? 0}
+                          onFocus={(e) => e.target.select()}
+                          onKeyDown={handleEditKeyDown}
+                          onChange={(e) => setEditedRecord({ ...editedRecord!, praktikWudhu: parseInputScore(e.target.value) })}
+                          className="w-12 p-1 border border-emerald-400 rounded text-center text-xs font-bold bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
                         />
                       ) : (
                         rec.praktikWudhu
@@ -1563,16 +1622,28 @@ export default function RekapNilai({
                     {/* Action buttons */}
                     <td className="p-3 text-center">
                       {isEditing ? (
-                        <button
-                          onClick={handleSaveClick}
-                          className="p-1 text-emerald-600 hover:bg-emerald-50 rounded"
-                          title="Simpan"
-                        >
-                          <Check className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            onClick={handleSaveClick}
+                            className="p-1 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded transition"
+                            title="Simpan Nilai"
+                          >
+                            <Check className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleCancelEdit}
+                            className="p-1 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded transition"
+                            title="Batal Edit"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
                       ) : (
                         <div className="flex items-center justify-center gap-1">
                           <button
+                            type="button"
                             onClick={() => handleEditClick(rec)}
                             className="p-1 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 rounded transition"
                             title="Ubah Nilai"
@@ -1580,6 +1651,7 @@ export default function RekapNilai({
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => handleDeleteNilaiClick(rec)}
                             className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition"
                             title="Hapus / Kosongkan Nilai Siswa"

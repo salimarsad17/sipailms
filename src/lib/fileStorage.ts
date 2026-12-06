@@ -1,17 +1,32 @@
 /**
  * File Storage & Document Processing Engine
- * Handles IndexedDB persistence, file parsing (DOCX, XLSX, PDF, TXT),
- * and clean A4 document printing.
+ * Handles IndexedDB persistence, file parsing (DOCX, XLSX, PPTX, PDF, TXT, Images),
+ * and clean A4 document printing of ONLY the uploaded file content.
  */
 
 import mammoth from "mammoth";
 import * as XLSX from "xlsx";
+import JSZip from "jszip";
 import { PerangkatAjar } from "../types";
 import { LOGO_WAY_KANAN } from "../assets/logoWayKananBase64";
 
 const DB_NAME = "PAILMS_FILE_STORAGE_DB";
 const STORE_NAME = "perangkat_files";
 const DB_VERSION = 1;
+
+export interface ParsedSlide {
+  slideNumber: number;
+  title: string;
+  lines: string[];
+}
+
+export interface ParsedSheet {
+  name: string;
+  data: string[][];
+  html?: string;
+  colCount?: number;
+  rowCount?: number;
+}
 
 // Open or initialize IndexedDB
 function openDB(): Promise<IDBDatabase> {
@@ -39,7 +54,8 @@ function openDB(): Promise<IDBDatabase> {
 export async function saveFileToIndexedDB(id: string, fileData: {
   dataUrl?: string;
   textContent?: string;
-  parsedSheets?: { name: string; data: string[][] }[];
+  parsedSheets?: ParsedSheet[];
+  parsedSlides?: ParsedSlide[];
   fileName?: string;
   mimeType?: string;
 }): Promise<void> {
@@ -66,7 +82,8 @@ export async function saveFileToIndexedDB(id: string, fileData: {
 export async function getFileFromIndexedDB(id: string): Promise<{
   dataUrl?: string;
   textContent?: string;
-  parsedSheets?: { name: string; data: string[][] }[];
+  parsedSheets?: ParsedSheet[];
+  parsedSlides?: ParsedSlide[];
   fileName?: string;
   mimeType?: string;
 } | null> {
@@ -113,6 +130,15 @@ export function base64ToArrayBuffer(base64: string): ArrayBuffer {
   return bytes.buffer;
 }
 
+// Convert Data URL to Blob URL (reliable for PDF & Video embedding/printing in browsers)
+export function dataUrlToBlobUrl(dataUrl: string, fallbackMime = "application/pdf"): string {
+  const mimeMatch = dataUrl.match(/^data:([^;]+);/);
+  const mime = mimeMatch?.[1] || fallbackMime;
+  const buffer = base64ToArrayBuffer(dataUrl);
+  const blob = new Blob([buffer], { type: mime });
+  return URL.createObjectURL(blob);
+}
+
 // Parse Word DOCX into clean formatted HTML using mammoth with style map
 export async function parseDocx(arrayBuffer: ArrayBuffer): Promise<string> {
   try {
@@ -136,42 +162,71 @@ export async function parseDocx(arrayBuffer: ArrayBuffer): Promise<string> {
   }
 }
 
+// Parse PowerPoint PPTX into structured slides using JSZip
+export async function parsePptx(arrayBuffer: ArrayBuffer): Promise<ParsedSlide[]> {
+  try {
+    const zip = await JSZip.loadAsync(arrayBuffer);
+    const slideFiles = Object.keys(zip.files)
+      .filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
+      .sort((a, b) => {
+        const numA = parseInt(a.match(/slide(\d+)\.xml/i)?.[1] || "0", 10);
+        const numB = parseInt(b.match(/slide(\d+)\.xml/i)?.[1] || "0", 10);
+        return numA - numB;
+      });
+
+    const parser = new DOMParser();
+    const slides: ParsedSlide[] = [];
+
+    for (let i = 0; i < slideFiles.length; i++) {
+      const xmlText = await zip.files[slideFiles[i]].async("text");
+      const xmlDoc = parser.parseFromString(xmlText, "application/xml");
+      const paragraphs = Array.from(xmlDoc.getElementsByTagName("a:p"));
+      const lines: string[] = [];
+
+      paragraphs.forEach((p) => {
+        const textNodes = Array.from(p.getElementsByTagName("a:t"));
+        const combined = textNodes.map((n) => n.textContent || "").join("").trim();
+        if (combined) {
+          lines.push(combined);
+        }
+      });
+
+      const slideNum = parseInt(slideFiles[i].match(/slide(\d+)\.xml/i)?.[1] || String(i + 1), 10);
+      slides.push({
+        slideNumber: slideNum,
+        title: lines[0] || `Slide ${slideNum}`,
+        lines: lines.length > 1 ? lines.slice(1) : []
+      });
+    }
+
+    return slides;
+  } catch (err) {
+    console.error("Gagal mengurai file PPTX:", err);
+    return [];
+  }
+}
+
 // Parse Excel / Spreadsheet into sheets and table rows preserving exact cell merges & HTML structure
-export function parseExcel(data: ArrayBuffer | Uint8Array): {
-  name: string;
-  data: string[][];
-  html?: string;
-  colCount?: number;
-  rowCount?: number;
-}[] {
+export function parseExcel(data: ArrayBuffer | Uint8Array): ParsedSheet[] {
   try {
     const workbook = XLSX.read(data, { type: "array", cellDates: true, cellStyles: true });
-    const sheets: {
-      name: string;
-      data: string[][];
-      html?: string;
-      colCount?: number;
-      rowCount?: number;
-    }[] = [];
+    const sheets: ParsedSheet[] = [];
 
     for (const sheetName of workbook.SheetNames) {
       const worksheet = workbook.Sheets[sheetName];
       if (!worksheet) continue;
 
-      // Extract raw HTML from SheetJS with all cell merges and spans preserved
       let sheetHtml = "";
       try {
         const fullHtml = XLSX.utils.sheet_to_html(worksheet, { id: `sheet-${sheetName}`, editable: false });
         const match = fullHtml.match(/<table[\s\S]*?<\/table>/i);
         if (match) {
-          // Inject table class for uniform high-fidelity rendering
           sheetHtml = match[0].replace("<table", `<table class="excel-parsed-table"`);
         }
       } catch (e) {
         console.warn("sheet_to_html error:", e);
       }
 
-      // Calculate column and row counts from worksheet range
       let colCount = 1;
       let rowCount = 1;
       if (worksheet["!ref"]) {
@@ -184,13 +239,11 @@ export function parseExcel(data: ArrayBuffer | Uint8Array): {
         }
       }
 
-      // Convert to 2D array of string values for formula/cell data fallback
       const jsonRows = XLSX.utils.sheet_to_json<any[]>(worksheet, { header: 1, raw: false, defval: "" });
       const stringRows: string[][] = (jsonRows || []).map((row) =>
         Array.isArray(row) ? row.map((cell) => (cell !== null && cell !== undefined ? String(cell) : "")) : []
       );
 
-      // If colCount not found from ref, deduce from row lengths
       if (colCount <= 1 && stringRows.length > 0) {
         colCount = Math.max(...stringRows.map((r) => r.length), 1);
       }
@@ -250,73 +303,71 @@ export interface PrintOptions {
   includeKop?: boolean;
 }
 
-// High-Fidelity Clean A4 Document Printing with Auto Scaling
-export function printPerangkatDocument(doc: PerangkatAjar, options?: PrintOptions) {
-  // Remove existing print frame if any
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+// High-Fidelity Clean A4 Document Printing of ONLY the Uploaded File Content
+// Returns true if printable file data was found and sent to print, false otherwise.
+export function printPerangkatDocument(doc: PerangkatAjar, options?: PrintOptions): boolean {
   const oldFrame = document.getElementById("document-print-frame");
   if (oldFrame && oldFrame.parentNode) {
     oldFrame.parentNode.removeChild(oldFrame);
   }
 
-  const printFrame = document.createElement("iframe");
-  printFrame.style.position = "fixed";
-  printFrame.style.right = "0";
-  printFrame.style.bottom = "0";
-  printFrame.style.width = "1px";
-  printFrame.style.height = "1px";
-  printFrame.style.opacity = "0.01";
-  printFrame.style.border = "0";
-  printFrame.style.pointerEvents = "none";
-  printFrame.setAttribute("id", "document-print-frame");
-  document.body.appendChild(printFrame);
+  // Case 1: Uploaded PDF Data URL — print the real PDF file directly via Blob URL iframe
+  if (!options?.customHtml && doc.fileData && doc.fileData.startsWith("data:application/pdf")) {
+    const pdfBlobUrl = dataUrlToBlobUrl(doc.fileData, "application/pdf");
+    const printFrame = document.createElement("iframe");
+    printFrame.style.position = "fixed";
+    printFrame.style.right = "0";
+    printFrame.style.bottom = "0";
+    printFrame.style.width = "1px";
+    printFrame.style.height = "1px";
+    printFrame.style.opacity = "0.01";
+    printFrame.style.border = "0";
+    printFrame.style.pointerEvents = "none";
+    printFrame.setAttribute("id", "document-print-frame");
+    printFrame.src = pdfBlobUrl;
 
-  const frameDoc = printFrame.contentWindow?.document || printFrame.contentDocument;
-  if (!frameDoc) {
-    window.print();
-    return;
+    let printed = false;
+    const triggerPdfPrint = () => {
+      if (printed) return;
+      printed = true;
+      setTimeout(() => {
+        try {
+          printFrame.contentWindow?.focus();
+          printFrame.contentWindow?.print();
+        } catch (err) {
+          console.error("PDF print frame error:", err);
+        }
+        setTimeout(() => {
+          if (document.body.contains(printFrame)) {
+            document.body.removeChild(printFrame);
+          }
+          URL.revokeObjectURL(pdfBlobUrl);
+        }, 4000);
+      }, 300);
+    };
+
+    printFrame.onload = triggerPdfPrint;
+    document.body.appendChild(printFrame);
+    // Fallback in case onload is delayed by PDF plugin
+    setTimeout(triggerPdfPrint, 1200);
+    return true;
   }
 
-  // Determine active sheet and column count for Excel documents
-  const activeSheetIndex = options?.activeSheetIndex ?? 0;
-  const activeSheet = doc.parsedSheets?.[activeSheetIndex] || doc.parsedSheets?.[0];
-  const colCount = activeSheet?.colCount || (activeSheet?.data?.[0]?.length ?? 6);
-
-  // Determine page orientation
-  let isLandscape = false;
-  if (options?.orientation === "landscape") {
-    isLandscape = true;
-  } else if (options?.orientation === "portrait") {
-    isLandscape = false;
-  } else {
-    // Auto-detect: if Excel sheet with more than 6 columns, default to Landscape to fit A4 without cutoff
-    if (doc.parsedSheets && doc.parsedSheets.length > 0 && colCount > 6) {
-      isLandscape = true;
-    } else {
-      isLandscape = false;
-    }
-  }
-
-  // Dynamic table font size & padding based on column density
-  let tableFontSize = "9pt";
-  let cellPadding = "5px 7px";
-  if (colCount >= 14) {
-    tableFontSize = "6.5pt";
-    cellPadding = "2px 3px";
-  } else if (colCount >= 10) {
-    tableFontSize = "7.5pt";
-    cellPadding = "3px 5px";
-  } else if (colCount >= 7) {
-    tableFontSize = "8.5pt";
-    cellPadding = "4px 6px";
-  }
-
-  // Construct printable body content
+  // Construct printable body strictly from uploaded file content (no fabricated boilerplate)
   let bodyHtml = "";
 
   if (options?.customHtml) {
     bodyHtml = `<div class="content-body docx-parsed-body">${options.customHtml}</div>`;
   } else if (doc.parsedSheets && doc.parsedSheets.length > 0) {
-    // Render Excel sheets
     const sheetsToRender =
       options?.activeSheetIndex !== undefined && doc.parsedSheets[options.activeSheetIndex]
         ? [doc.parsedSheets[options.activeSheetIndex]]
@@ -327,8 +378,8 @@ export function printPerangkatDocument(doc: PerangkatAjar, options?: PrintOption
         (sheet, idx) => `
         <div class="sheet-container" style="${idx > 0 ? "page-break-before: always;" : ""} margin-bottom: 20px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-            <h3 style="font-size: 11pt; font-weight: bold; margin: 0; color: #166534;">
-              📊 Lembar Kerja: ${sheet.name}
+            <h3 style="font-size: 11pt; font-weight: bold; margin: 0; color: #0f172a;">
+              ${escapeHtml(sheet.name)}
             </h3>
             <span style="font-size: 8.5pt; color: #64748b; font-weight: 600;">
               ${sheet.colCount || (sheet.data?.[0]?.length ?? "-")} Kolom • ${sheet.rowCount || sheet.data.length} Baris
@@ -346,8 +397,8 @@ export function printPerangkatDocument(doc: PerangkatAjar, options?: PrintOption
                         return `<tr>${row
                           .map((cell) =>
                             isHeader
-                              ? `<th style="background:#f1f5f9; font-weight:bold;">${cell || ""}</th>`
-                              : `<td>${cell || ""}</td>`
+                              ? `<th style="background:#f1f5f9; font-weight:bold;">${escapeHtml(String(cell || ""))}</th>`
+                              : `<td>${escapeHtml(String(cell || ""))}</td>`
                           )
                           .join("")}</tr>`;
                       })
@@ -359,71 +410,97 @@ export function printPerangkatDocument(doc: PerangkatAjar, options?: PrintOption
       `
       )
       .join("");
-  } else if (doc.textContent) {
-    bodyHtml = `<div class="content-body docx-parsed-body">${doc.textContent}</div>`;
+  } else if (doc.parsedSlides && doc.parsedSlides.length > 0) {
+    bodyHtml = doc.parsedSlides
+      .map(
+        (slide, idx) => `
+        <div class="slide-print-card" style="${idx > 0 ? "margin-top: 16px;" : ""} border: 1px solid #cbd5e1; border-radius: 8px; padding: 14px 18px; page-break-inside: avoid;">
+          <div style="font-size: 8.5pt; font-weight: 800; color: #64748b; text-transform: uppercase; margin-bottom: 4px;">
+            Slide ${slide.slideNumber}
+          </div>
+          <h3 style="font-size: 12pt; font-weight: 800; color: #0f172a; margin: 0 0 8px 0;">
+            ${escapeHtml(slide.title)}
+          </h3>
+          ${
+            slide.lines.length > 0
+              ? `<ul style="margin: 0; padding-left: 18px; font-size: 10pt; line-height: 1.55;">
+                  ${slide.lines.map((line) => `<li style="margin-bottom: 3px;">${escapeHtml(line)}</li>`).join("")}
+                </ul>`
+              : ""
+          }
+        </div>
+      `
+      )
+      .join("");
+  } else if (doc.textContent && doc.textContent.trim()) {
+    const looksLikeHtml = /<(p|div|table|h[1-6]|ul|ol|li|br|span|strong|em)\b/i.test(doc.textContent);
+    bodyHtml = looksLikeHtml
+      ? `<div class="content-body docx-parsed-body">${doc.textContent}</div>`
+      : `<div class="content-body"><pre style="white-space: pre-wrap; font-family: inherit; font-size: 10pt; line-height: 1.6; margin: 0;">${escapeHtml(doc.textContent)}</pre></div>`;
   } else if (doc.fileData && doc.fileData.startsWith("data:image/")) {
     bodyHtml = `
-      <div style="text-align: center; margin: 20px 0;">
-        <img src="${doc.fileData}" style="max-width: 100%; max-height: 800px; border: 1px solid #e2e8f0; border-radius: 8px;" alt="${doc.judul}" />
+      <div style="text-align: center; margin: 10px 0;">
+        <img src="${doc.fileData}" style="max-width: 100%; max-height: 920px; object-fit: contain;" alt="${escapeHtml(doc.fileName || doc.judul)}" />
       </div>
-      <p style="text-align: center; font-size: 10pt; color: #64748b;">${doc.deskripsi || ""}</p>
     `;
   } else {
-    // Default structured document layout
-    bodyHtml = `
-      <div class="content-body">
-        <h3 style="font-size: 12pt; font-weight: bold; margin-bottom: 6px; text-transform: uppercase;">
-          I. DESKRIPSI &amp; CAPAIAN PEMBELAJARAN
-        </h3>
-        <p style="margin-bottom: 16px; line-height: 1.6;">
-          ${
-            doc.deskripsi ||
-            "Dokumen Perangkat Ajar resmi mata pelajaran Pendidikan Agama Islam dan Budi Pekerti Kurikulum Merdeka UPT SMPN 2 Rebang Tangkas. Memuat capaian pembelajaran, alur tujuan pembelajaran, dan instrumen asesmen terpadu."
-          }
-        </p>
-
-        <h3 style="font-size: 12pt; font-weight: bold; margin-bottom: 6px; text-transform: uppercase;">
-          II. LINGKUP MATERI &amp; TUJUAN PEMBELAJARAN
-        </h3>
-        <ul style="margin-left: 20px; margin-bottom: 16px; line-height: 1.6;">
-          <li>Memahami konsep materi pada <strong>${doc.bab}</strong> secara komprehensif.</li>
-          <li>Menginternalisasikan nilai-nilai keimanan, ketakwaan, dan akhlak mulia dalam kehidupan sehari-hari.</li>
-          <li>Mampu menyelesaikan lembar asesmen formatif dan sumatif dengan kriteria KKTP yang ditetapkan.</li>
-        </ul>
-
-        <h3 style="font-size: 12pt; font-weight: bold; margin-bottom: 6px; text-transform: uppercase;">
-          III. INFORMASI BERKAS DIGITAL
-        </h3>
-        <table style="width: 100%; margin-bottom: 20px;">
-          <tr>
-            <td style="width: 30%; background: #f8fafc; font-weight: bold;">Nama File</td>
-            <td>${doc.fileName || doc.judul}</td>
-          </tr>
-          <tr>
-            <td style="background: #f8fafc; font-weight: bold;">Tipe Media</td>
-            <td>${doc.mediaType || "Dokumen"}</td>
-          </tr>
-          <tr>
-            <td style="background: #f8fafc; font-weight: bold;">Ukuran Berkas</td>
-            <td>${doc.fileSize}</td>
-          </tr>
-          <tr>
-            <td style="background: #f8fafc; font-weight: bold;">Status Berkas</td>
-            <td style="color: #166534; font-weight: bold;">Tersimpan Permanen di Sistem</td>
-          </tr>
-        </table>
-      </div>
-    `;
+    // No uploaded file data available to print
+    return false;
   }
 
-  const includeKop = options?.includeKop !== false;
+  const printFrame = document.createElement("iframe");
+  printFrame.style.position = "fixed";
+  printFrame.style.right = "0";
+  printFrame.style.bottom = "0";
+  printFrame.style.width = "1px";
+  printFrame.style.height = "1px";
+  printFrame.style.opacity = "0.01";
+  printFrame.style.border = "0";
+  printFrame.style.pointerEvents = "none";
+  printFrame.setAttribute("id", "document-print-frame");
+  document.body.appendChild(printFrame);
+
+  const frameDoc = printFrame.contentWindow?.document || printFrame.contentDocument;
+  if (!frameDoc) {
+    window.print();
+    return true;
+  }
+
+  const activeSheetIndex = options?.activeSheetIndex ?? 0;
+  const activeSheet = doc.parsedSheets?.[activeSheetIndex] || doc.parsedSheets?.[0];
+  const colCount = activeSheet?.colCount || (activeSheet?.data?.[0]?.length ?? 6);
+
+  let isLandscape = false;
+  if (options?.orientation === "landscape") {
+    isLandscape = true;
+  } else if (options?.orientation === "portrait") {
+    isLandscape = false;
+  } else {
+    isLandscape = Boolean(doc.parsedSheets && doc.parsedSheets.length > 0 && colCount > 6);
+  }
+
+  let tableFontSize = "9pt";
+  let cellPadding = "5px 7px";
+  if (colCount >= 14) {
+    tableFontSize = "6.5pt";
+    cellPadding = "2px 3px";
+  } else if (colCount >= 10) {
+    tableFontSize = "7.5pt";
+    cellPadding = "3px 5px";
+  } else if (colCount >= 7) {
+    tableFontSize = "8.5pt";
+    cellPadding = "4px 6px";
+  }
+
+  // Default to false so ONLY the uploaded file content is printed unless user explicitly enables Kop Surat
+  const includeKop = options?.includeKop === true;
 
   frameDoc.open();
   frameDoc.write(`
     <!DOCTYPE html>
     <html lang="id">
       <head>
-        <title>Cetak Perangkat Ajar - ${doc.judul}</title>
+        <title>Cetak Perangkat Ajar - ${escapeHtml(doc.fileName || doc.judul)}</title>
         <meta charset="utf-8" />
         <style>
           @page {
@@ -545,7 +622,6 @@ export function printPerangkatDocument(doc: PerangkatAjar, options?: PrintOption
           }
           .content-body p {
             margin-bottom: 8px;
-            text-align: justify;
           }
           .content-body ul, .content-body ol {
             margin-top: 4px;
@@ -606,10 +682,10 @@ export function printPerangkatDocument(doc: PerangkatAjar, options?: PrintOption
 
           <div class="meta-box">
             <div class="meta-grid">
-              <div class="meta-item"><strong>Judul Berkas:</strong> ${doc.judul}</div>
-              <div class="meta-item"><strong>Kategori:</strong> ${doc.kategori}</div>
-              <div class="meta-item"><strong>Lingkup Materi:</strong> ${doc.bab}</div>
-              <div class="meta-item"><strong>Tingkat / Kelas:</strong> ${doc.kelas || "Kelas VII"} (Semester ${doc.semester || "1"})</div>
+              <div class="meta-item"><strong>Judul Berkas:</strong> ${escapeHtml(doc.judul)}</div>
+              <div class="meta-item"><strong>Kategori:</strong> ${escapeHtml(doc.kategori)}</div>
+              <div class="meta-item"><strong>Lingkup Materi:</strong> ${escapeHtml(doc.bab)}</div>
+              <div class="meta-item"><strong>Tingkat / Kelas:</strong> ${escapeHtml(doc.kelas || "Kelas VII")} (Semester ${escapeHtml(doc.semester || "1")})</div>
               <div class="meta-item"><strong>Format Kertas:</strong> A4 ${isLandscape ? "Lanskap (Mendatar)" : "Potret (Tegak)"}</div>
               <div class="meta-item"><strong>Tanggal Cetak:</strong> ${new Date().toLocaleDateString("id-ID", {
                 day: "numeric",
@@ -669,4 +745,6 @@ export function printPerangkatDocument(doc: PerangkatAjar, options?: PrintOption
       }
     }, 2000);
   }, 400);
+
+  return true;
 }

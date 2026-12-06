@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Sparkles,
   BookOpen,
@@ -23,15 +23,11 @@ import {
   Clock,
   Play,
   Award,
-  HelpCircle,
   Eye,
   EyeOff,
   Check,
   X,
   Volume2,
-  ChevronRight,
-  ChevronLeft,
-  AlertCircle,
   Layers
 } from "lucide-react";
 import {
@@ -42,6 +38,7 @@ import {
 import { BahanAjarAiGeneratorEngine } from "../../../services/bahanAjarAiGeneratorEngine";
 import { BahanAjarAiStorage } from "../../../services/bahanAjarAiStorage";
 import GameHubVisual from "./games/GameHubVisual";
+import CbtExamWorkspace, { UnifiedCbtQuestion } from "../../cbt/CbtExamWorkspace";
 
 interface BahanAjarAiResultViewProps {
   bundle: BahanAjarAiCompleteBundle;
@@ -261,7 +258,46 @@ export default function BahanAjarAiResultView({
   const [cbtSubmitted, setCbtSubmitted] = useState(false);
   const [cbtTimeRemaining, setCbtTimeRemaining] = useState(bundle.cbt.durasiMenit * 60);
 
-  const currentCbtQuestion = bundle.cbt.daftarSoal[cbtIdx] || bundle.cbt.daftarSoal[0];
+  const cbtUnifiedQuestions = useMemo<UnifiedCbtQuestion[]>(
+    () =>
+      bundle.cbt.daftarSoal.map((q, idx) => ({
+        id: String(idx),
+        order: q.nomor || idx + 1,
+        type: "pilihan_ganda",
+        text: q.pertanyaan,
+        difficulty: q.tingkatKesulitan,
+        explanation: q.pembahasan,
+        options: q.pilihan.map((opt, oIdx) => ({
+          key: (["A", "B", "C", "D"][oIdx] || String.fromCharCode(65 + oIdx)) as string,
+          text: opt
+        }))
+      })),
+    [bundle.cbt.daftarSoal]
+  );
+
+  const cbtUnifiedAnswersMap = useMemo<Record<string, Record<string, any>>>(() => {
+    const out: Record<string, Record<string, any>> = {};
+    Object.entries(cbtAnswers).forEach(([k, val]) => {
+      out[k] = { value: val };
+    });
+    return out;
+  }, [cbtAnswers]);
+
+  const cbtUnifiedFlaggedSet = useMemo<Set<string>>(() => {
+    const next = new Set<string>();
+    Object.entries(cbtFlagged).forEach(([k, flagged]) => {
+      if (flagged) next.add(k);
+    });
+    return next;
+  }, [cbtFlagged]);
+
+  useEffect(() => {
+    if (!cbtExamStarted || cbtSubmitted) return;
+    const t = window.setInterval(() => {
+      setCbtTimeRemaining((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [cbtExamStarted, cbtSubmitted]);
 
   const handleStartCbt = () => {
     setCbtExamStarted(true);
@@ -1091,149 +1127,47 @@ export default function BahanAjarAiResultView({
 
             {/* CBT TEST INTERACTIVE ARENA */}
             {cbtExamStarted && !cbtSubmitted ? (
-              <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-                {/* Left: Question Area (3 Cols) */}
-                <div className="lg:col-span-3 space-y-4">
-                  {/* Top Bar Question Nav */}
-                  <div className="p-3.5 px-4 rounded-2xl bg-slate-900 text-white flex items-center justify-between text-xs font-bold shadow-md">
-                    <span>Soal Nomor {cbtIdx + 1} dari {bundle.cbt.daftarSoal.length}</span>
-                    <span className="flex items-center gap-1.5 text-amber-300 font-mono">
-                      <Clock className="w-4 h-4" />
-                      <span>{Math.floor(cbtTimeRemaining / 60)}:{(cbtTimeRemaining % 60).toString().padStart(2, "0")}</span>
-                    </span>
-                  </div>
-
-                  {/* Question Box */}
-                  <div className="p-6 rounded-3xl bg-slate-50 border border-slate-200 space-y-4">
-                    <div className="flex items-center justify-between text-[11px] text-slate-500 font-bold">
-                      <span>Tingkat: {currentCbtQuestion.tingkatKesulitan}</span>
-                      <span>Indikator: {currentCbtQuestion.indikator}</span>
-                    </div>
-
-                    <p className="text-sm sm:text-base font-bold text-slate-900 leading-relaxed whitespace-pre-line">
-                      {currentCbtQuestion.pertanyaan}
-                    </p>
-
-                    {/* Options A, B, C, D */}
-                    <div className="space-y-2.5 pt-2">
-                      {currentCbtQuestion.pilihan.map((pOpt, pIdx) => {
-                        const letter = (["A", "B", "C", "D"][pIdx]) as "A" | "B" | "C" | "D";
-                        const isSelected = cbtAnswers[cbtIdx] === letter;
-
-                        return (
-                          <button
-                            key={pIdx}
-                            onClick={() => setCbtAnswers((prev) => ({ ...prev, [cbtIdx]: letter }))}
-                            className={`w-full p-4 rounded-2xl border text-left text-xs sm:text-sm font-semibold transition flex items-center gap-3 cursor-pointer ${
-                              isSelected
-                                ? "bg-blue-700 text-white border-blue-800 shadow-md ring-2 ring-blue-300"
-                                : "bg-white hover:bg-slate-100 text-slate-800 border-slate-300"
-                            }`}
-                          >
-                            <span className={`w-7 h-7 rounded-xl flex items-center justify-center font-black text-xs shrink-0 ${
-                              isSelected ? "bg-white text-blue-900" : "bg-slate-100 text-slate-700"
-                            }`}>
-                              {letter}
-                            </span>
-                            <span>{pOpt}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Bottom Navigation Toolbar */}
-                  <div className="flex items-center justify-between gap-3 pt-2">
-                    <button
-                      onClick={() => setCbtIdx((prev) => Math.max(0, prev - 1))}
-                      disabled={cbtIdx === 0}
-                      className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer"
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                      <span>Sebelumnya</span>
-                    </button>
-
-                    <button
-                      onClick={() => setCbtFlagged((prev) => ({ ...prev, [cbtIdx]: !prev[cbtIdx] }))}
-                      className={`px-4 py-2.5 rounded-xl font-bold text-xs transition cursor-pointer ${
-                        cbtFlagged[cbtIdx]
-                          ? "bg-amber-400 text-slate-950 font-black shadow-xs"
-                          : "bg-amber-50 text-amber-800 border border-amber-300"
-                      }`}
-                    >
-                      {cbtFlagged[cbtIdx] ? "✓ Ditandai Ragu-Ragu" : "Tandai Ragu-Ragu"}
-                    </button>
-
-                    {cbtIdx < bundle.cbt.daftarSoal.length - 1 ? (
-                      <button
-                        onClick={() => setCbtIdx((prev) => Math.min(bundle.cbt.daftarSoal.length - 1, prev + 1))}
-                        className="px-5 py-2.5 bg-blue-700 hover:bg-blue-800 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer"
-                      >
-                        <span>Berikutnya</span>
-                        <ChevronRight className="w-4 h-4" />
-                      </button>
-                    ) : (
-                      <button
-                        onClick={handleSubmitCbt}
-                        className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl shadow-md transition cursor-pointer"
-                      >
-                        Selesai & Kumpulkan
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Right: Grid of Numbers Nav (1 Col) */}
-                <div className="p-4 rounded-3xl bg-slate-50 border border-slate-200 space-y-3 h-fit">
-                  <span className="block text-xs font-black uppercase tracking-wider text-slate-700">
-                    Navigasi Nomor Soal
-                  </span>
-                  <div className="grid grid-cols-5 gap-2">
-                    {bundle.cbt.daftarSoal.map((q, idx) => {
-                      const isAnswered = cbtAnswers[idx] !== undefined;
-                      const isCurrent = cbtIdx === idx;
-                      const isFlagged = cbtFlagged[idx];
-
-                      let btnStyle = "bg-white text-slate-700 border-slate-300";
-                      if (isCurrent) btnStyle = "ring-2 ring-blue-600 bg-blue-50 font-black text-blue-900";
-                      else if (isFlagged) btnStyle = "bg-amber-400 text-slate-950 font-black";
-                      else if (isAnswered) btnStyle = "bg-emerald-600 text-white font-black";
-
-                      return (
-                        <button
-                          key={idx}
-                          onClick={() => setCbtIdx(idx)}
-                          className={`w-9 h-9 rounded-xl border text-xs font-bold flex items-center justify-center transition cursor-pointer ${btnStyle}`}
-                        >
-                          {idx + 1}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="pt-2 border-t border-slate-200 text-[10px] space-y-1 text-slate-600">
-                    <div className="flex items-center gap-2">
-                      <span className="w-3 h-3 rounded bg-emerald-600"></span>
-                      <span>Sudah Dijawab ({Object.keys(cbtAnswers).length})</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="w-3 h-3 rounded bg-amber-400"></span>
-                      <span>Ragu-Ragu ({Object.values(cbtFlagged).filter(Boolean).length})</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="w-3 h-3 rounded bg-white border border-slate-300"></span>
-                      <span>Belum Dijawab ({bundle.cbt.daftarSoal.length - Object.keys(cbtAnswers).length})</span>
-                    </div>
-                  </div>
-
-                  <button
-                    onClick={handleSubmitCbt}
-                    className="w-full mt-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl transition cursor-pointer"
-                  >
-                    Kumpulkan Ujian
-                  </button>
-                </div>
-              </div>
+              <CbtExamWorkspace
+                schoolName="UPT SMPN 2 Rebang Tangkas"
+                examTitle={bundle.cbt.judulUjian}
+                materiTitle={bundle.cbt.subMateri || bundle.cbt.materi}
+                studentName={isStudentMode ? "Peserta Ujian" : `Simulasi (${bundle.guruNama || "Guru PAI"})`}
+                className={`Kelas ${bundle.kelas} SMP`}
+                subjectName="PAI"
+                durationMinutes={bundle.cbt.durasiMenit}
+                secondsLeft={cbtTimeRemaining}
+                questions={cbtUnifiedQuestions}
+                visibleQuestions={cbtUnifiedQuestions.slice(cbtIdx, cbtIdx + 1)}
+                currentIndex={cbtIdx}
+                answersMap={cbtUnifiedAnswersMap}
+                flaggedSet={cbtUnifiedFlaggedSet}
+                onSelectIndex={(idx) => setCbtIdx(idx)}
+                onPrev={() => setCbtIdx((prev) => Math.max(0, prev - 1))}
+                onNext={() =>
+                  setCbtIdx((prev) =>
+                    Math.min(Math.max(0, bundle.cbt.daftarSoal.length - 1), prev + 1)
+                  )
+                }
+                onAnswerChange={(qId, ans) => {
+                  const numIdx = Number(qId);
+                  if (!Number.isNaN(numIdx) && ans?.value) {
+                    setCbtAnswers((prev) => ({
+                      ...prev,
+                      [numIdx]: ans.value as "A" | "B" | "C" | "D"
+                    }));
+                  }
+                }}
+                onToggleFlag={(qId) => {
+                  const numIdx = Number(qId);
+                  if (!Number.isNaN(numIdx)) {
+                    setCbtFlagged((prev) => ({ ...prev, [numIdx]: !prev[numIdx] }));
+                  }
+                }}
+                onFinishClick={handleSubmitCbt}
+                onExit={() => setCbtExamStarted(false)}
+                exitLabel="Keluar Simulasi"
+                syncStatus="simulation"
+              />
             ) : cbtSubmitted ? (
               /* CBT RESULTS AFTER SUBMISSION */
               <div className="space-y-6">

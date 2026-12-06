@@ -246,21 +246,22 @@ export default function PenilaianSemesterParalel({
     newVal: number
   ) => {
     const score = isNaN(newVal) ? 0 : Math.min(100, Math.max(0, newVal));
-    let updatedList = [...nilaiParalelList];
+    const recNisn = (rec.siswaNisn || "").trim();
+    const updatedList = [...nilaiParalelList];
     const existingIdx = updatedList.findIndex(
       (r) =>
         r.id === rec.id ||
-        (r.siswaNisn === rec.siswaNisn &&
-          r.kelasParalel === rec.kelasParalel &&
+        ((r.siswaNisn || "").trim() === recNisn &&
+          isClassMatch(r.kelasParalel, rec.kelasParalel) &&
           r.semester === rec.semester &&
           r.mapel === rec.mapel)
     );
 
     let targetRec: NilaiSemesterParalel;
     if (existingIdx >= 0) {
-      targetRec = { ...updatedList[existingIdx] };
+      targetRec = { ...updatedList[existingIdx], isDeleted: false };
     } else {
-      targetRec = { ...rec };
+      targetRec = { ...rec, isDeleted: false };
     }
 
     targetRec.uhList = ensure10Uh(targetRec.uhList);
@@ -292,39 +293,47 @@ export default function PenilaianSemesterParalel({
   // Batch Fill UH/T/PTS/PAS Scores for entire class
   const handleSaveBatchScores = (e: React.FormEvent) => {
     e.preventDefault();
-    let updatedList = [...nilaiParalelList];
+    const safeBatchVal = isNaN(batchScoreVal) ? 0 : Math.min(100, Math.max(0, batchScoreVal));
+    const updatedList = [...nilaiParalelList];
 
     activeRecords.forEach((rec) => {
-      const index = updatedList.findIndex((r) => r.id === rec.id);
-      let targetRec = index >= 0 ? { ...updatedList[index] } : { ...rec };
+      const recNisn = (rec.siswaNisn || "").trim();
+      const index = updatedList.findIndex(
+        (r) =>
+          r.id === rec.id ||
+          ((r.siswaNisn || "").trim() === recNisn &&
+            r.semester === rec.semester &&
+            r.mapel === rec.mapel)
+      );
+      const targetRec = index >= 0 ? { ...updatedList[index], isDeleted: false } : { ...rec, isDeleted: false };
       targetRec.uhList = ensure10Uh(targetRec.uhList);
       targetRec.tList = ensure5T(targetRec.tList, targetRec.uhList);
 
       if (batchScoreTarget === "all_formatif") {
-        targetRec.uhList = Array(10).fill(batchScoreVal);
-        targetRec.tList = Array(5).fill(batchScoreVal);
+        targetRec.uhList = Array(10).fill(safeBatchVal);
+        targetRec.tList = Array(5).fill(safeBatchVal);
       } else if (batchScoreTarget === "all_uh") {
-        targetRec.uhList = Array(10).fill(batchScoreVal);
+        targetRec.uhList = Array(10).fill(safeBatchVal);
       } else if (batchScoreTarget === "all_t") {
-        targetRec.tList = Array(5).fill(batchScoreVal);
+        targetRec.tList = Array(5).fill(safeBatchVal);
       } else if (batchScoreTarget.startsWith("uh")) {
         const uhIdx = parseInt(batchScoreTarget.replace("uh", ""), 10) - 1;
         if (uhIdx >= 0 && uhIdx < 10) {
           const newUh = [...targetRec.uhList];
-          newUh[uhIdx] = batchScoreVal;
+          newUh[uhIdx] = safeBatchVal;
           targetRec.uhList = newUh;
         }
       } else if (batchScoreTarget.startsWith("t")) {
         const tIdx = parseInt(batchScoreTarget.replace("t", ""), 10) - 1;
         if (tIdx >= 0 && tIdx < 5) {
           const newT = [...targetRec.tList];
-          newT[tIdx] = batchScoreVal;
+          newT[tIdx] = safeBatchVal;
           targetRec.tList = newT;
         }
       } else if (batchScoreTarget === "pts") {
-        targetRec.pts = batchScoreVal;
+        targetRec.pts = safeBatchVal;
       } else if (batchScoreTarget === "pas") {
-        targetRec.pas = batchScoreVal;
+        targetRec.pas = safeBatchVal;
       }
 
       if (index >= 0) {
@@ -336,7 +345,7 @@ export default function PenilaianSemesterParalel({
 
     onUpdateNilaiParalelList(updatedList);
     setIsBatchScoreModalOpen(false);
-    showToast(`Berhasil menerapkan nilai ${batchScoreVal} untuk seluruh siswa Kelas ${selectedKelasParalel}`);
+    showToast(`Berhasil menerapkan nilai ${safeBatchVal} untuk seluruh siswa Kelas ${selectedKelasParalel}`);
   };
 
   // Toast Notification
@@ -579,23 +588,24 @@ export default function PenilaianSemesterParalel({
 
     // If some students from DATA SISWA are not in record list, auto-create initial entries unless previously deleted
     matchingStudents.forEach((st, idx) => {
+      const stNisn = (st.nisn || "").trim();
       const wasDeleted = nilaiParalelList.some(
         (r) =>
           r.isDeleted &&
-          r.siswaNisn === st.nisn &&
+          (r.siswaNisn || "").trim() === stNisn &&
           r.semester === selectedSemester &&
           r.mapel === selectedMapel
       );
       if (wasDeleted) return; // Do NOT resurrect deleted student!
 
-      const exists = list.some((r) => r.siswaNisn === st.nisn);
+      const exists = list.some((r) => (r.siswaNisn || "").trim() === stNisn);
       if (!exists) {
         const baseScore = 78 + ((idx * 3) % 15);
         const newRecord: NilaiSemesterParalel = {
-          id: `nil_${st.nisn}_sem${selectedSemester}_${st.kelasId || "VII-A"}`,
+          id: `nil_${stNisn}_sem${selectedSemester}_${st.kelasId || "VII-A"}`,
           siswaNisn: st.nisn,
           siswaNama: st.nama,
-          kelasParalel: st.kelasId || (selectedKelasParalel === "Semua" ? "VII-A" : selectedKelasParalel),
+          kelasParalel: st.kelasId || (selectedKelasParalel === "Semua" ? (availableClassesList[0]?.id || "VII-A") : selectedKelasParalel),
           semester: selectedSemester,
           mapel: selectedMapel,
           uhList: [80, 82, 85, 88, 90, 84, 82, 85, 86, 84], // 10 UH grades
@@ -612,10 +622,12 @@ export default function PenilaianSemesterParalel({
       }
     });
 
-    // Ensure dates exist and student names & class match Data Siswa strictly
-    list = list.map((r) => {
-      const matchSt = students.find((st) => st.nisn === r.siswaNisn);
-      return {
+    // Ensure dates exist, student names & class match Data Siswa strictly, and deduplicate by (nisn, semester, mapel)
+    const dedupMap = new Map<string, NilaiSemesterParalel>();
+    list.forEach((r) => {
+      const rNisn = (r.siswaNisn || "").trim();
+      const matchSt = students.find((st) => (st.nisn || "").trim() === rNisn);
+      const normalizedRec: NilaiSemesterParalel = {
         ...r,
         siswaNama: matchSt ? matchSt.nama : r.siswaNama,
         kelasParalel: matchSt ? (matchSt.kelasId || r.kelasParalel) : r.kelasParalel,
@@ -626,7 +638,10 @@ export default function PenilaianSemesterParalel({
         ptsDate: r.ptsDate || "2026-10-05",
         pasDate: r.pasDate || "2026-12-15"
       };
+      const key = `${rNisn}::${r.semester}::${r.mapel}`;
+      dedupMap.set(key, normalizedRec);
     });
+    list = Array.from(dedupMap.values());
 
     // Apply search filter
     if (searchQuery.trim()) {
@@ -640,7 +655,7 @@ export default function PenilaianSemesterParalel({
     }
 
     return list.sort((a, b) => a.siswaNama.localeCompare(b.siswaNama, "id", { sensitivity: "base" }));
-  }, [students, nilaiParalelList, selectedSemester, selectedKelasParalel, selectedMapel, searchQuery, classes]);
+  }, [students, nilaiParalelList, selectedSemester, selectedKelasParalel, selectedMapel, searchQuery, classes, availableClassesList]);
 
   // Automatic persistence of missing students in nilaiParalelList
   useEffect(() => {
@@ -707,22 +722,37 @@ export default function PenilaianSemesterParalel({
   const handleOpenAddModal = () => {
     setEditingRecord(null);
     const existingRef = activeRecords[0];
+    const initialStudent =
+      students.find((s) => selectedKelasParalel === "Semua" || isClassMatch(s.kelasId, selectedKelasParalel)) ||
+      students[0];
+    const resolvedKelas =
+      availableClassesList.find((c) => isClassMatch(c.id, initialStudent?.kelasId))?.id ||
+      (selectedKelasParalel !== "Semua" ? selectedKelasParalel : availableClassesList[0]?.id || "VII-A");
+    const initNisn = (initialStudent?.nisn || "").trim();
+    const existingStudentRec = nilaiParalelList.find(
+      (r) =>
+        !r.isDeleted &&
+        (r.siswaNisn || "").trim() === initNisn &&
+        r.semester === selectedSemester &&
+        r.mapel === selectedMapel
+    );
+
     setFormData({
-      id: "nil_" + Date.now(),
-      siswaNisn: students[0]?.nisn || "0091122334",
-      siswaNama: students[0]?.nama || "Siswa Baru",
-      kelasParalel: selectedKelasParalel,
+      id: existingStudentRec?.id || `nil_${initNisn || Date.now()}_sem${selectedSemester}_${resolvedKelas}`,
+      siswaNisn: initialStudent?.nisn || "0091122334",
+      siswaNama: initialStudent?.nama || "Siswa Baru",
+      kelasParalel: resolvedKelas,
       semester: selectedSemester,
       mapel: selectedMapel,
-      uhList: [80, 80, 80, 80, 80, 80, 80, 80, 80, 80],
-      tList: [85, 85, 85, 85, 85],
-      uhDates: ensure10UhDates(existingRef?.uhDates),
-      tDates: ensure5TDates(existingRef?.tDates, existingRef?.uhDates),
-      pts: 80,
-      ptsDate: existingRef?.ptsDate || "2026-10-05",
-      pas: 80,
-      pasDate: existingRef?.pasDate || "2026-12-15",
-      kkm: 75
+      uhList: existingStudentRec ? ensure10Uh(existingStudentRec.uhList) : [80, 80, 80, 80, 80, 80, 80, 80, 80, 80],
+      tList: existingStudentRec ? ensure5T(existingStudentRec.tList, existingStudentRec.uhList) : [85, 85, 85, 85, 85],
+      uhDates: ensure10UhDates(existingStudentRec?.uhDates || existingRef?.uhDates),
+      tDates: ensure5TDates(existingStudentRec?.tDates || existingRef?.tDates, existingStudentRec?.uhDates || existingRef?.uhDates),
+      pts: existingStudentRec?.pts ?? 80,
+      ptsDate: existingStudentRec?.ptsDate || existingRef?.ptsDate || "2026-10-05",
+      pas: existingStudentRec?.pas ?? 80,
+      pasDate: existingStudentRec?.pasDate || existingRef?.pasDate || "2026-12-15",
+      kkm: existingStudentRec?.kkm || 75
     });
     setIsModalOpen(true);
   };
@@ -976,28 +1006,51 @@ export default function PenilaianSemesterParalel({
 
   // Handle student selection change in modal
   const handleSelectStudentChange = (nisn: string) => {
-    const selectedSiswa = students.find((s) => s.nisn === nisn);
+    const cleanNisn = nisn.trim();
+    const selectedSiswa = students.find((s) => (s.nisn || "").trim() === cleanNisn);
     if (selectedSiswa) {
+      const resolvedKelas =
+        availableClassesList.find((c) => isClassMatch(c.id, selectedSiswa.kelasId))?.id ||
+        selectedSiswa.kelasId ||
+        formData.kelasParalel;
+
+      const existingRec = !editingRecord
+        ? nilaiParalelList.find(
+            (r) =>
+              !r.isDeleted &&
+              (r.siswaNisn || "").trim() === cleanNisn &&
+              r.semester === formData.semester &&
+              r.mapel === formData.mapel
+          )
+        : null;
+
       setFormData((prev) => ({
         ...prev,
+        id: existingRec ? existingRec.id : prev.id,
         siswaNisn: selectedSiswa.nisn,
         siswaNama: selectedSiswa.nama,
-        kelasParalel: normalizeClassId(selectedSiswa.kelasId) || prev.kelasParalel
+        kelasParalel: resolvedKelas,
+        uhList: existingRec ? ensure10Uh(existingRec.uhList) : prev.uhList,
+        tList: existingRec ? ensure5T(existingRec.tList, existingRec.uhList) : prev.tList,
+        pts: existingRec ? existingRec.pts : prev.pts,
+        pas: existingRec ? existingRec.pas : prev.pas,
       }));
     }
   };
 
   // Update specific UH value in modal form
   const handleUhChange = (index: number, val: number) => {
+    const safeVal = isNaN(val) ? 0 : Math.min(100, Math.max(0, val));
     const newUh = [...formData.uhList];
-    newUh[index] = Math.min(100, Math.max(0, val));
+    newUh[index] = safeVal;
     setFormData((prev) => ({ ...prev, uhList: newUh }));
   };
 
   // Update specific Tugas value in modal form
   const handleTChange = (index: number, val: number) => {
+    const safeVal = isNaN(val) ? 0 : Math.min(100, Math.max(0, val));
     const newT = [...formData.tList];
-    newT[index] = Math.min(100, Math.max(0, val));
+    newT[index] = safeVal;
     setFormData((prev) => ({ ...prev, tList: newT }));
   };
 
@@ -1019,19 +1072,41 @@ export default function PenilaianSemesterParalel({
   const handleSaveRecord = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.siswaNama.trim()) {
-      alert("Nama siswa tidak boleh kosong!");
+      showToast("Nama siswa tidak boleh kosong!");
       return;
     }
 
-    let updatedList = [...nilaiParalelList];
-    const index = updatedList.findIndex((r) => r.id === formData.id);
+    const resolvedKelas =
+      availableClassesList.find((c) => isClassMatch(c.id, formData.kelasParalel))?.id ||
+      (formData.kelasParalel === "Semua" ? availableClassesList[0]?.id || "VII-A" : formData.kelasParalel);
+
+    const recordToSave: NilaiSemesterParalel = {
+      ...formData,
+      kelasParalel: resolvedKelas,
+      isDeleted: false,
+      uhList: ensure10Uh(formData.uhList).map((n) => (isNaN(Number(n)) ? 0 : Math.min(100, Math.max(0, Number(n))))),
+      tList: ensure5T(formData.tList, formData.uhList).map((n) => (isNaN(Number(n)) ? 0 : Math.min(100, Math.max(0, Number(n))))),
+      pts: isNaN(Number(formData.pts)) ? 0 : Math.min(100, Math.max(0, Number(formData.pts))),
+      pas: isNaN(Number(formData.pas)) ? 0 : Math.min(100, Math.max(0, Number(formData.pas))),
+      kkm: isNaN(Number(formData.kkm)) ? 75 : Math.min(100, Math.max(0, Number(formData.kkm)))
+    };
+
+    const formNisn = (recordToSave.siswaNisn || "").trim();
+    const updatedList = [...nilaiParalelList];
+    const index = updatedList.findIndex(
+      (r) =>
+        r.id === recordToSave.id ||
+        ((r.siswaNisn || "").trim() === formNisn &&
+          r.semester === recordToSave.semester &&
+          r.mapel === recordToSave.mapel)
+    );
 
     if (index >= 0) {
-      updatedList[index] = { ...formData };
-      showToast(`Berhasil memperbarui data nilai ${formData.siswaNama}`);
+      updatedList[index] = recordToSave;
+      showToast(`Berhasil menyimpan perubahan nilai ${recordToSave.siswaNama}`);
     } else {
-      updatedList.push({ ...formData });
-      showToast(`Berhasil menambahkan data nilai baru ${formData.siswaNama}`);
+      updatedList.push(recordToSave);
+      showToast(`Berhasil menambahkan data nilai ${recordToSave.siswaNama}`);
     }
 
     onUpdateNilaiParalelList(updatedList);
@@ -1046,11 +1121,11 @@ export default function PenilaianSemesterParalel({
       )
     ) {
       let found = false;
-      let updatedList = nilaiParalelList.map((r) => {
+      const updatedList = nilaiParalelList.map((r) => {
         if (
           r.id === id ||
           (r.siswaNama === nama &&
-            r.kelasParalel === selectedKelasParalel &&
+            (selectedKelasParalel === "Semua" || isClassMatch(r.kelasParalel, selectedKelasParalel)) &&
             r.semester === selectedSemester &&
             r.mapel === selectedMapel)
         ) {
@@ -2296,7 +2371,8 @@ export default function PenilaianSemesterParalel({
                                 type="number"
                                 min="0"
                                 max="100"
-                                value={score === 0 ? "" : score}
+                                value={score}
+                                onFocus={(e) => e.target.select()}
                                 onChange={(e) =>
                                   handleInlineScoreChange(
                                     rec,
@@ -2338,7 +2414,8 @@ export default function PenilaianSemesterParalel({
                                 type="number"
                                 min="0"
                                 max="100"
-                                value={score === 0 ? "" : score}
+                                value={score}
+                                onFocus={(e) => e.target.select()}
                                 onChange={(e) =>
                                   handleInlineScoreChange(
                                     rec,
@@ -2387,7 +2464,8 @@ export default function PenilaianSemesterParalel({
                             type="number"
                             min="0"
                             max="100"
-                            value={rec.pts === 0 ? "" : rec.pts}
+                            value={rec.pts}
+                            onFocus={(e) => e.target.select()}
                             onChange={(e) =>
                               handleInlineScoreChange(
                                 rec,
@@ -2419,7 +2497,8 @@ export default function PenilaianSemesterParalel({
                             type="number"
                             min="0"
                             max="100"
-                            value={rec.pas === 0 ? "" : rec.pas}
+                            value={rec.pas}
+                            onFocus={(e) => e.target.select()}
                             onChange={(e) =>
                               handleInlineScoreChange(
                                 rec,
@@ -2639,7 +2718,8 @@ export default function PenilaianSemesterParalel({
                           min="0"
                           max="100"
                           value={score}
-                          onChange={(e) => handleUhChange(i, Number(e.target.value))}
+                          onFocus={(e) => e.target.select()}
+                          onChange={(e) => handleUhChange(i, e.target.value === "" ? 0 : Number(e.target.value))}
                           placeholder="Nilai"
                           className={`w-full p-1 rounded-md border text-center font-bold text-xs ${
                             score < formData.kkm
@@ -2711,7 +2791,8 @@ export default function PenilaianSemesterParalel({
                           min="0"
                           max="100"
                           value={score}
-                          onChange={(e) => handleTChange(i, Number(e.target.value))}
+                          onFocus={(e) => e.target.select()}
+                          onChange={(e) => handleTChange(i, e.target.value === "" ? 0 : Number(e.target.value))}
                           placeholder="Nilai"
                           className={`w-full p-1 rounded-md border text-center font-bold text-xs ${
                             score < formData.kkm
@@ -2743,7 +2824,13 @@ export default function PenilaianSemesterParalel({
                     min="0"
                     max="100"
                     value={formData.pts}
-                    onChange={(e) => setFormData({ ...formData, pts: Number(e.target.value) })}
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        pts: Math.min(100, Math.max(0, e.target.value === "" ? 0 : Number(e.target.value)))
+                      })
+                    }
                     placeholder="Nilai PTS"
                     className="w-full p-1.5 rounded-lg border border-amber-300 font-extrabold text-amber-900 bg-white text-xs"
                   />
@@ -2765,7 +2852,13 @@ export default function PenilaianSemesterParalel({
                     min="0"
                     max="100"
                     value={formData.pas}
-                    onChange={(e) => setFormData({ ...formData, pas: Number(e.target.value) })}
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        pas: Math.min(100, Math.max(0, e.target.value === "" ? 0 : Number(e.target.value)))
+                      })
+                    }
                     placeholder="Nilai PAS"
                     className="w-full p-1.5 rounded-lg border border-amber-300 font-extrabold text-amber-900 bg-white text-xs"
                   />

@@ -214,10 +214,108 @@ export default function App() {
     autoSyncSekolahToSupabase(updated).catch(() => {});
   };
 
+  const paralelSyncTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rekapSyncTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const calcNonZeroAvg = (arr?: number[]): number => {
+    if (!Array.isArray(arr) || arr.length === 0) return 0;
+    const valid = arr.filter((n) => typeof n === "number" && !isNaN(n) && n > 0);
+    if (valid.length === 0) return 0;
+    return Math.round(valid.reduce((a, b) => a + b, 0) / valid.length);
+  };
+
   const handleUpdateNilaiParalelList = (updated: NilaiSemesterParalel[]) => {
-    setNilaiParalelList(updated);
-    DataService.saveNilaiSemesterParalel(updated);
-    autoSyncNilaiParalelToSupabase(updated).catch(() => {});
+    // Deduplicate by nisn + semester + mapel keeping latest entry
+    const dedupMap = new Map<string, NilaiSemesterParalel>();
+    updated.forEach((rec) => {
+      const key = `${(rec.siswaNisn || "").trim()}_${rec.semester || "1"}_${(rec.mapel || "PAI dan Budi Pekerti").trim()}`;
+      dedupMap.set(key, rec);
+    });
+    const cleanUpdated = Array.from(dedupMap.values());
+
+    setNilaiParalelList(cleanUpdated);
+    DataService.saveNilaiSemesterParalel(cleanUpdated);
+
+    if (paralelSyncTimerRef.current) clearTimeout(paralelSyncTimerRef.current);
+    paralelSyncTimerRef.current = setTimeout(() => {
+      autoSyncNilaiParalelToSupabase(cleanUpdated).catch(() => {});
+    }, 350);
+
+    // Sync any newly added or changed active records into rekapNilai immediately
+    const prevByKey = new Map<string, NilaiSemesterParalel>();
+    nilaiParalelList.forEach((r) => {
+      const key = `${(r.siswaNisn || "").trim()}_${r.semester || "1"}_${(r.mapel || "PAI dan Budi Pekerti").trim()}`;
+      prevByKey.set(key, r);
+    });
+
+    const changedByNisn = new Map<string, NilaiSemesterParalel>();
+    cleanUpdated.forEach((rec) => {
+      if (rec.isDeleted) return;
+      const nisnKey = (rec.siswaNisn || "").trim();
+      if (!nisnKey) return;
+      const key = `${nisnKey}_${rec.semester || "1"}_${(rec.mapel || "PAI dan Budi Pekerti").trim()}`;
+      const prevRec = prevByKey.get(key);
+      const isModified =
+        !prevRec ||
+        prevRec.pts !== rec.pts ||
+        prevRec.pas !== rec.pas ||
+        JSON.stringify(prevRec.uhList || []) !== JSON.stringify(rec.uhList || []) ||
+        JSON.stringify(prevRec.tList || []) !== JSON.stringify(rec.tList || []);
+      if (isModified) {
+        changedByNisn.set(nisnKey, rec);
+      }
+    });
+
+    if (changedByNisn.size > 0) {
+      setRekapNilai((prevRekap) => {
+        const nextMap = new Map<string, RekapNilaiTotal>();
+        prevRekap.forEach((r) => {
+          const k = (r.siswaNisn || "").trim();
+          if (k) nextMap.set(k, r);
+        });
+
+        changedByNisn.forEach((pRec, nisnKey) => {
+          const existing = nextMap.get(nisnKey);
+          const avgUh = calcNonZeroAvg(pRec.uhList);
+          const avgTugas = calcNonZeroAvg(pRec.tList);
+          const studentRef = students.find((s) => (s.nisn || "").trim() === nisnKey);
+
+          if (existing) {
+            nextMap.set(nisnKey, {
+              ...existing,
+              siswaNama: studentRef?.nama || pRec.siswaNama || existing.siswaNama,
+              kelasId: studentRef?.kelasId || pRec.kelasParalel || existing.kelasId,
+              formatifKuis: avgUh,
+              formatifTugas: avgTugas,
+              sumatifPts: Math.min(100, Math.max(0, Number(pRec.pts) || 0)),
+              sumatifPas: Math.min(100, Math.max(0, Number(pRec.pas) || 0))
+            });
+          } else {
+            nextMap.set(nisnKey, {
+              siswaNisn: nisnKey,
+              siswaNama: studentRef?.nama || pRec.siswaNama,
+              kelasId: studentRef?.kelasId || pRec.kelasParalel,
+              formatifKuis: avgUh,
+              formatifTugas: avgTugas,
+              formatifDiskusi: 80,
+              sumatifPts: Math.min(100, Math.max(0, Number(pRec.pts) || 0)),
+              sumatifPas: Math.min(100, Math.max(0, Number(pRec.pas) || 0)),
+              hafalanJuzAmmaScore: 80,
+              praktikSholat: 80,
+              praktikWudhu: 80
+            });
+          }
+        });
+
+        const nextRekap = Array.from(nextMap.values());
+        DataService.saveRekapNilai(nextRekap);
+        if (rekapSyncTimerRef.current) clearTimeout(rekapSyncTimerRef.current);
+        rekapSyncTimerRef.current = setTimeout(() => {
+          autoSyncRekapNilaiToSupabase(nextRekap).catch(() => {});
+        }, 350);
+        return nextRekap;
+      });
+    }
   };
 
   const handleUpdateBabPelajaran = (updatedBab: BabPelajaran[]) => {
@@ -1295,6 +1393,85 @@ export default function App() {
     autoSyncAttitudeToSupabase(updated).catch(() => {});
   };
 
+  const syncGradedSubmissionToScores = (gradedSub: PengumpulanTugas, allSubmissions: PengumpulanTugas[]) => {
+    if (gradedSub.nilai === undefined || gradedSub.nilai === null || isNaN(Number(gradedSub.nilai))) return;
+    const nisnKey = (gradedSub.siswaNisn || "").trim();
+    if (!nisnKey) return;
+
+    const scoreVal = Math.min(100, Math.max(0, Math.round(Number(gradedSub.nilai))));
+    const isHafalan =
+      gradedSub.tipePengumpulan === "Audio" ||
+      gradedSub.tugasId === "tugas-1" ||
+      (gradedSub.tugasJudul || "").toLowerCase().includes("hafalan");
+
+    // Calculate average graded non-hafalan task score for this student
+    const studentTaskScores = allSubmissions
+      .filter(
+        (s) =>
+          (s.siswaNisn || "").trim() === nisnKey &&
+          s.nilai !== undefined &&
+          s.nilai !== null &&
+          s.tipePengumpulan !== "Audio" &&
+          s.tugasId !== "tugas-1" &&
+          !(s.tugasJudul || "").toLowerCase().includes("hafalan")
+      )
+      .map((s) => Number(s.nilai));
+    const avgTaskScore =
+      studentTaskScores.length > 0
+        ? Math.round(studentTaskScores.reduce((a, b) => a + b, 0) / studentTaskScores.length)
+        : scoreVal;
+
+    const studentRef = students.find((s) => (s.nisn || "").trim() === nisnKey);
+
+    setRekapNilai((prev) => {
+      const idx = prev.findIndex((r) => (r.siswaNisn || "").trim() === nisnKey);
+      let next: RekapNilaiTotal[];
+      if (idx >= 0) {
+        next = [...prev];
+        next[idx] = {
+          ...next[idx],
+          ...(isHafalan ? { hafalanJuzAmmaScore: scoreVal } : { formatifTugas: avgTaskScore })
+        };
+      } else {
+        next = [
+          ...prev,
+          {
+            siswaNisn: nisnKey,
+            siswaNama: studentRef?.nama || gradedSub.siswaNama,
+            kelasId: studentRef?.kelasId || gradedSub.kelasId,
+            formatifKuis: 80,
+            formatifTugas: isHafalan ? 80 : avgTaskScore,
+            formatifDiskusi: 80,
+            sumatifPts: 80,
+            sumatifPas: 80,
+            hafalanJuzAmmaScore: isHafalan ? scoreVal : 80,
+            praktikSholat: 80,
+            praktikWudhu: 80
+          }
+        ];
+      }
+      DataService.saveRekapNilai(next);
+      autoSyncRekapNilaiToSupabase(next).catch(() => {});
+      return next;
+    });
+
+    if (!isHafalan) {
+      setNilaiParalelList((prev) => {
+        const idx = prev.findIndex((r) => !r.isDeleted && (r.siswaNisn || "").trim() === nisnKey);
+        if (idx < 0) return prev;
+        const next = [...prev];
+        const target = { ...next[idx] };
+        const tArr = Array.isArray(target.tList) && target.tList.length >= 5 ? [...target.tList] : [85, 85, 85, 85, 85];
+        tArr[0] = scoreVal;
+        target.tList = tArr;
+        next[idx] = target;
+        DataService.saveNilaiSemesterParalel(next);
+        autoSyncNilaiParalelToSupabase(next).catch(() => {});
+        return next;
+      });
+    }
+  };
+
   const handleAddSubmission = (newSub: PengumpulanTugas) => {
     const index = submissions.findIndex(
       (s) => s.id === newSub.id || (s.tugasId === newSub.tugasId && s.siswaNisn === newSub.siswaNisn)
@@ -1309,6 +1486,9 @@ export default function App() {
     setSubmissions(updated);
     DataService.savePengumpulan(updated);
     autoSyncPengumpulanToSupabase(newSub).catch(() => {});
+    if (newSub.nilai !== undefined && newSub.nilai !== null) {
+      syncGradedSubmissionToScores(newSub, updated);
+    }
   };
 
   const handleGradeSubmission = (subId: string, score: number, comment: string) => {
@@ -1321,7 +1501,10 @@ export default function App() {
     setSubmissions(updated);
     DataService.savePengumpulan(updated);
     const graded = updated.find((s) => s.id === subId);
-    if (graded) autoSyncPengumpulanToSupabase(graded).catch(() => {});
+    if (graded) {
+      autoSyncPengumpulanToSupabase(graded).catch(() => {});
+      syncGradedSubmissionToScores(graded, updated);
+    }
   };
 
   const handleAddTask = (newTask: TugasLms) => {
@@ -1359,32 +1542,72 @@ export default function App() {
     autoSyncWorshipToSupabase(updated).catch(() => {});
   };
 
+  const syncRekapUpdatesToParalel = (updatedRecords: RekapNilaiTotal[]) => {
+    if (!updatedRecords || updatedRecords.length === 0) return;
+    const byNisn = new Map<string, RekapNilaiTotal>();
+    updatedRecords.forEach((r) => {
+      const k = (r.siswaNisn || "").trim();
+      if (k) byNisn.set(k, r);
+    });
+
+    setNilaiParalelList((prev) => {
+      let changed = false;
+      const next = prev.map((pRec) => {
+        if (pRec.isDeleted) return pRec;
+        const k = (pRec.siswaNisn || "").trim();
+        const r = byNisn.get(k);
+        if (!r) return pRec;
+        const newPts = Math.min(100, Math.max(0, Number(r.sumatifPts) || 0));
+        const newPas = Math.min(100, Math.max(0, Number(r.sumatifPas) || 0));
+        if (pRec.pts !== newPts || pRec.pas !== newPas) {
+          changed = true;
+          return { ...pRec, pts: newPts, pas: newPas };
+        }
+        return pRec;
+      });
+      if (!changed) return prev;
+      DataService.saveNilaiSemesterParalel(next);
+      autoSyncNilaiParalelToSupabase(next).catch(() => {});
+      return next;
+    });
+  };
+
   const handleUpdateNilai = (updatedRec: RekapNilaiTotal) => {
-    const exists = rekapNilai.some((rec) => rec.siswaNisn === updatedRec.siswaNisn);
-    const updated = exists
-      ? rekapNilai.map((rec) => (rec.siswaNisn === updatedRec.siswaNisn ? updatedRec : rec))
-      : [...rekapNilai, updatedRec];
-    setRekapNilai(updated);
-    DataService.saveRekapNilai(updated);
-    autoSyncRekapNilaiToSupabase(updated).catch(() => {});
+    const cleanTargetNisn = (updatedRec.siswaNisn || "").trim();
+    const normalizedRec: RekapNilaiTotal = { ...updatedRec, siswaNisn: cleanTargetNisn };
+
+    setRekapNilai((prev) => {
+      const exists = prev.some((rec) => (rec.siswaNisn || "").trim() === cleanTargetNisn);
+      const updated = exists
+        ? prev.map((rec) => ((rec.siswaNisn || "").trim() === cleanTargetNisn ? normalizedRec : rec))
+        : [...prev, normalizedRec];
+      DataService.saveRekapNilai(updated);
+      autoSyncRekapNilaiToSupabase(updated).catch(() => {});
+      return updated;
+    });
+    syncRekapUpdatesToParalel([normalizedRec]);
   };
 
   const handleBulkUpdateNilai = (importedRecords: RekapNilaiTotal[]) => {
     if (!importedRecords || importedRecords.length === 0) return;
-    const recordMap = new Map<string, RekapNilaiTotal>();
-    rekapNilai.forEach((r) => {
-      if (r.siswaNisn) recordMap.set(r.siswaNisn.trim(), r);
+    setRekapNilai((prev) => {
+      const recordMap = new Map<string, RekapNilaiTotal>();
+      prev.forEach((r) => {
+        const k = (r.siswaNisn || "").trim();
+        if (k) recordMap.set(k, r);
+      });
+      importedRecords.forEach((imp) => {
+        const key = (imp.siswaNisn || "").trim();
+        if (key) {
+          recordMap.set(key, { ...imp, siswaNisn: key });
+        }
+      });
+      const merged = Array.from(recordMap.values());
+      DataService.saveRekapNilai(merged);
+      autoSyncRekapNilaiToSupabase(merged).catch(() => {});
+      return merged;
     });
-    importedRecords.forEach((imp) => {
-      const key = (imp.siswaNisn || "").trim();
-      if (key) {
-        recordMap.set(key, { ...imp, siswaNisn: key });
-      }
-    });
-    const merged = Array.from(recordMap.values());
-    setRekapNilai(merged);
-    DataService.saveRekapNilai(merged);
-    autoSyncRekapNilaiToSupabase(merged).catch(() => {});
+    syncRekapUpdatesToParalel(importedRecords);
   };
 
   const handleDeleteNilai = (nisn: string) => {

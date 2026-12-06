@@ -19,7 +19,6 @@ import {
   Send,
   Clock,
   Check,
-  FileText,
   Sparkles,
   ExternalLink
 } from "lucide-react";
@@ -31,6 +30,10 @@ import {
 } from "../../services/sharedMediaAjarStorage";
 import PaiVideoPlayer from "../common/PaiVideoPlayer";
 import { isPlaceholderVideoUrl } from "../../utils/videoEmbed";
+import CbtExamWorkspace, {
+  CbtUnifiedQuestionType,
+  UnifiedCbtQuestion
+} from "../cbt/CbtExamWorkspace";
 
 interface SharedMediaPlayerModalProps {
   isOpen: boolean;
@@ -39,6 +42,48 @@ interface SharedMediaPlayerModalProps {
   siswa: Siswa;
   existingSubmission?: SharedMediaSubmission | null;
   onSaveSubmission: (sub: SharedMediaSubmission) => void;
+}
+
+function mapSharedSoalToUnified(
+  soal: SharedMediaSoalItem,
+  idx: number
+): UnifiedCbtQuestion {
+  const mappedType: CbtUnifiedQuestionType =
+    soal.tipe === "essay" ? "esai" : soal.tipe;
+
+  const opts = (soal.pilihan || []).map((txt, oIdx) => ({
+    key: String.fromCharCode(65 + oIdx),
+    text: txt
+  }));
+
+  const pairs =
+    soal.tipe === "menjodohkan" && soal.pasanganJodoh
+      ? soal.pasanganJodoh.map((p, _pIdx, all) => ({
+          id: p.id,
+          left: p.kiri,
+          rightPool: Array.from(new Set(all.map((x) => x.kanan).filter(Boolean)))
+        }))
+      : undefined;
+
+  return {
+    id: soal.id,
+    order: idx + 1,
+    type: mappedType,
+    text: soal.pertanyaan,
+    score: soal.bobotNilai,
+    imageUrl: soal.gambarUrl || null,
+    quranArabic: soal.dalilArab || null,
+    quranTranslation: soal.dalilTerjemahan || null,
+    options:
+      mappedType === "benar_salah"
+        ? [
+            { key: "BENAR", text: "Pernyataan Benar / Sesuai" },
+            { key: "SALAH", text: "Pernyataan Salah / Tidak Sesuai" }
+          ]
+        : opts,
+    matchingPairs: pairs,
+    explanation: soal.pembahasan || null
+  };
 }
 
 export default function SharedMediaPlayerModal({
@@ -52,27 +97,44 @@ export default function SharedMediaPlayerModal({
   // Video Player reflection state
   const [videoReflection, setVideoReflection] = useState("");
 
-  // Game / Quiz Play states
-  const [phase, setPhase] = useState<"intro" | "play" | "essay" | "result">("intro");
+  // Game / CBT states
+  const [phase, setPhase] = useState<"intro" | "play" | "result">("intro");
   const [currentQIdx, setCurrentQIdx] = useState(0);
+
+  // Legacy quick game states (when item.type === "game")
   const [selectedOpt, setSelectedOpt] = useState<number | null>(null);
   const [pgAnswers, setPgAnswers] = useState<Record<string, number>>({});
-  const [essayAnswers, setEssayAnswers] = useState<Record<string, string>>({});
   const [streak, setStreak] = useState(1);
   const [gamePoints, setGamePoints] = useState(0);
-  const [correctCount, setCorrectCount] = useState(0);
   const [timer, setTimer] = useState(25);
+
+  // Unified CBT exam states (when item.type === "lms")
+  const [cbtAnswersMap, setCbtAnswersMap] = useState<Record<string, Record<string, any>>>({});
+  const [cbtFlaggedSet, setCbtFlaggedSet] = useState<Set<string>>(new Set());
+  const [cbtSecondsLeft, setCbtSecondsLeft] = useState<number>(20 * 60);
+
+  const [essayAnswers, setEssayAnswers] = useState<Record<string, string>>({});
+  const [correctCount, setCorrectCount] = useState(0);
+  const [totalAutoGradable, setTotalAutoGradable] = useState(0);
   const [savedToast, setSavedToast] = useState<string | null>(null);
 
-  const pgQuestions = useMemo<SharedMediaSoalItem[]>(() => {
+  const allQuestions = useMemo<SharedMediaSoalItem[]>(() => {
     if (!item?.soalList) return [];
-    return item.soalList.filter((s) => s.tipe === "pilihan_ganda");
+    return item.soalList;
   }, [item]);
 
+  const pgQuestions = useMemo<SharedMediaSoalItem[]>(() => {
+    return allQuestions.filter((s) => s.tipe === "pilihan_ganda");
+  }, [allQuestions]);
+
   const essayQuestions = useMemo<SharedMediaSoalItem[]>(() => {
-    if (!item?.soalList) return [];
-    return item.soalList.filter((s) => s.tipe === "essay");
-  }, [item]);
+    return allQuestions.filter((s) => s.tipe === "essay");
+  }, [allQuestions]);
+
+  const unifiedCbtQuestions = useMemo<UnifiedCbtQuestion[]>(
+    () => allQuestions.map((s, idx) => mapSharedSoalToUnified(s, idx)),
+    [allQuestions]
+  );
 
   // Reset state whenever modal opens with an item
   useEffect(() => {
@@ -88,9 +150,33 @@ export default function SharedMediaPlayerModal({
     setSelectedOpt(null);
     setPgAnswers(existingSubmission?.pgAnswers || {});
     setEssayAnswers(existingSubmission?.essayAnswers || {});
+
+    // Hydrate mixed answers if present
+    const restoredMixed: Record<string, Record<string, any>> = {
+      ...(existingSubmission?.mixedAnswers || {})
+    };
+    if (existingSubmission?.pgAnswers) {
+      Object.entries(existingSubmission.pgAnswers).forEach(([qId, optIdx]) => {
+        if (!restoredMixed[qId]) {
+          restoredMixed[qId] = { value: String.fromCharCode(65 + Number(optIdx)) };
+        }
+      });
+    }
+    if (existingSubmission?.essayAnswers) {
+      Object.entries(existingSubmission.essayAnswers).forEach(([qId, txt]) => {
+        if (!restoredMixed[qId]) {
+          restoredMixed[qId] = { text: txt };
+        }
+      });
+    }
+    setCbtAnswersMap(restoredMixed);
+    setCbtFlaggedSet(new Set());
+    setCbtSecondsLeft(Math.max(10, allQuestions.length * 2) * 60);
+
     setStreak(1);
     setGamePoints(0);
     setCorrectCount(existingSubmission?.correctCount || 0);
+    setTotalAutoGradable(existingSubmission?.totalPG || pgQuestions.length);
     setTimer(25);
     setSavedToast(null);
 
@@ -98,23 +184,21 @@ export default function SharedMediaPlayerModal({
       setPhase("result");
     } else if (item.type === "video") {
       setPhase("play");
-    } else if (pgQuestions.length === 0 && essayQuestions.length > 0) {
-      setPhase("essay");
     } else {
       setPhase("intro");
     }
   }, [isOpen, item?.id]);
 
-  // Countdown timer for Game mode or PG mode
+  // Countdown timer for Quick Game mode
   useEffect(() => {
-    if (!isOpen || !item || item.type === "video") return;
+    if (!isOpen || !item || item.type !== "game") return;
     if (phase !== "play" || selectedOpt !== null || pgQuestions.length === 0) return;
 
     const interval = setInterval(() => {
       setTimer((prev) => {
         if (prev <= 1) {
           clearInterval(interval);
-          setSelectedOpt(-1); // time out
+          setSelectedOpt(-1);
           setStreak(1);
           return 0;
         }
@@ -125,6 +209,21 @@ export default function SharedMediaPlayerModal({
     return () => clearInterval(interval);
   }, [isOpen, item, phase, selectedOpt, pgQuestions.length]);
 
+  // Countdown timer for CBT LMS mode
+  useEffect(() => {
+    if (!isOpen || !item || item.type !== "lms" || phase !== "play") return;
+    const interval = setInterval(() => {
+      setCbtSecondsLeft((prev) => {
+        if (prev <= 1) {
+          clearInterval(interval);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [isOpen, item, phase]);
+
   if (!isOpen || !item) return null;
 
   const isPlaceholderYoutube = isPlaceholderVideoUrl(item.videoData?.videoUrl);
@@ -134,17 +233,17 @@ export default function SharedMediaPlayerModal({
     setSelectedOpt(null);
     setPgAnswers({});
     setEssayAnswers({});
+    setCbtAnswersMap({});
+    setCbtFlaggedSet(new Set());
+    setCbtSecondsLeft(Math.max(10, allQuestions.length * 2) * 60);
     setStreak(1);
     setGamePoints(0);
     setCorrectCount(0);
     setTimer(25);
-    if (pgQuestions.length > 0) {
-      setPhase("play");
-    } else if (essayQuestions.length > 0) {
-      setPhase("essay");
-    }
+    setPhase("play");
   };
 
+  // Legacy quick game option picker
   const handlePickOption = (optIdx: number) => {
     if (selectedOpt !== null) return;
     const currQ = pgQuestions[currentQIdx];
@@ -164,15 +263,10 @@ export default function SharedMediaPlayerModal({
     }
   };
 
-  const finalizeAndSubmit = (
-    finalPgAnswers: Record<string, number>,
-    finalEssayAnswers: Record<string, string>
-  ) => {
+  const finalizeGameSubmit = (finalPgAnswers: Record<string, number>) => {
     let correct = 0;
     pgQuestions.forEach((q) => {
-      if (finalPgAnswers[q.id] === q.kunci) {
-        correct += 1;
-      }
+      if (finalPgAnswers[q.id] === q.kunci) correct += 1;
     });
     const totalPG = pgQuestions.length;
     const scorePG = totalPG > 0 ? Math.round((correct / totalPG) * 100) : 100;
@@ -188,15 +282,104 @@ export default function SharedMediaPlayerModal({
       correctCount: correct,
       totalPG,
       pgAnswers: finalPgAnswers,
-      essayAnswers: finalEssayAnswers,
+      essayAnswers: {},
       submittedAt: new Date().toISOString().replace("T", " ").substring(0, 16),
-      status: essayQuestions.length > 0 ? "Menunggu Penilaian Essay" : "Selesai"
+      status: "Selesai"
     };
 
     onSaveSubmission(submission);
     setCorrectCount(correct);
+    setTotalAutoGradable(totalPG);
     setPhase("result");
     setSavedToast("Alhamdulillah! Jawaban & skor kamu berhasil dikirim ke Guru PAI.");
+    setTimeout(() => setSavedToast(null), 4000);
+  };
+
+  // Grade & submit ALL 6 CBT question types
+  const handleFinishCbtExam = () => {
+    let autoCorrect = 0;
+    let autoCount = 0;
+    const derivedPgAnswers: Record<string, number> = {};
+    const derivedEssayAnswers: Record<string, string> = {};
+
+    allQuestions.forEach((q) => {
+      const ans = cbtAnswersMap[q.id] || {};
+      if (q.tipe === "pilihan_ganda") {
+        autoCount += 1;
+        const chosenLetter = String(ans.value || "");
+        const chosenIdx = chosenLetter ? chosenLetter.charCodeAt(0) - 65 : -1;
+        if (chosenIdx >= 0) derivedPgAnswers[q.id] = chosenIdx;
+        if (chosenIdx === q.kunci) autoCorrect += 1;
+      } else if (q.tipe === "pilihan_ganda_kompleks") {
+        autoCount += 1;
+        const chosenVals: string[] = Array.isArray(ans.values) ? [...ans.values].sort() : [];
+        const expectedVals = (q.kunciKompleks || [])
+          .map((idx) => String.fromCharCode(65 + idx))
+          .sort();
+        if (
+          expectedVals.length > 0 &&
+          chosenVals.length === expectedVals.length &&
+          chosenVals.every((v, i) => v === expectedVals[i])
+        ) {
+          autoCorrect += 1;
+        }
+      } else if (q.tipe === "benar_salah") {
+        autoCount += 1;
+        if (String(ans.value || "").toUpperCase() === (q.kunciBenarSalah || "BENAR")) {
+          autoCorrect += 1;
+        }
+      } else if (q.tipe === "menjodohkan") {
+        autoCount += 1;
+        const pairs = q.pasanganJodoh || [];
+        const userPairs = ans.pairs || {};
+        if (
+          pairs.length > 0 &&
+          pairs.every(
+            (p) =>
+              String(userPairs[p.id] || "").trim().toLowerCase() ===
+              String(p.kanan || "").trim().toLowerCase()
+          )
+        ) {
+          autoCorrect += 1;
+        }
+      } else if (q.tipe === "isian_singkat") {
+        autoCount += 1;
+        const userText = String(ans.text || "").trim().toLowerCase();
+        const accepted = (q.kunciIsian || []).map((k) => k.trim().toLowerCase()).filter(Boolean);
+        if (userText && accepted.some((k) => k === userText)) {
+          autoCorrect += 1;
+        }
+      } else if (q.tipe === "essay") {
+        derivedEssayAnswers[q.id] = String(ans.text || "");
+      }
+    });
+
+    const scorePG = autoCount > 0 ? Math.round((autoCorrect / autoCount) * 100) : 100;
+    const hasEssay = essayQuestions.length > 0;
+
+    const submission: SharedMediaSubmission = {
+      id: existingSubmission?.id || "sms-" + Date.now(),
+      sharedMediaId: item.id,
+      siswaNisn: siswa.nisn,
+      siswaNama: siswa.nama,
+      kelasId: siswa.kelasId,
+      type: item.type,
+      scorePG,
+      correctCount: autoCorrect,
+      totalPG: autoCount,
+      pgAnswers: derivedPgAnswers,
+      essayAnswers: derivedEssayAnswers,
+      mixedAnswers: cbtAnswersMap,
+      submittedAt: new Date().toISOString().replace("T", " ").substring(0, 16),
+      status: hasEssay ? "Menunggu Penilaian Essay" : "Selesai"
+    };
+
+    onSaveSubmission(submission);
+    setEssayAnswers(derivedEssayAnswers);
+    setCorrectCount(autoCorrect);
+    setTotalAutoGradable(autoCount);
+    setPhase("result");
+    setSavedToast("Alhamdulillah! Jawaban Ujian CBT berhasil dikirim ke Guru PAI.");
     setTimeout(() => setSavedToast(null), 4000);
   };
 
@@ -205,21 +388,9 @@ export default function SharedMediaPlayerModal({
       setCurrentQIdx((i) => i + 1);
       setSelectedOpt(null);
       setTimer(25);
-    } else if (essayQuestions.length > 0) {
-      setPhase("essay");
     } else {
-      finalizeAndSubmit(pgAnswers, essayAnswers);
+      finalizeGameSubmit(pgAnswers);
     }
-  };
-
-  const handleSubmitEssayAndFinish = () => {
-    const unfilled = essayQuestions.some((q) => !(essayAnswers[q.id] || "").trim());
-    if (unfilled) {
-      if (!window.confirm("Ada soal Uraian/Essay yang masih kosong. Tetap kumpulkan sekarang?")) {
-        return;
-      }
-    }
-    finalizeAndSubmit(pgAnswers, essayAnswers);
   };
 
   const handleCompleteVideoTask = () => {
@@ -234,7 +405,9 @@ export default function SharedMediaPlayerModal({
       correctCount: 1,
       totalPG: 1,
       watchedVideo: true,
-      catatanSiswa: videoReflection.trim() || "Telah menyimak materi video pembelajaran PAI sampai selesai.",
+      catatanSiswa:
+        videoReflection.trim() ||
+        "Telah menyimak materi video pembelajaran PAI sampai selesai.",
       submittedAt: new Date().toISOString().replace("T", " ").substring(0, 16),
       status: "Selesai"
     };
@@ -244,10 +417,77 @@ export default function SharedMediaPlayerModal({
     setTimeout(() => setSavedToast(null), 4000);
   };
 
-  const isGameTheme = item.type === "game" || (item.type === "lms" && phase === "play");
+  const isCbtArenaActive = item.type === "lms" && phase === "play";
+  const isGameTheme = item.type === "game" && phase === "play";
   const currentQ = pgQuestions[currentQIdx];
   const finalPct =
-    pgQuestions.length > 0 ? Math.round((correctCount / pgQuestions.length) * 100) : 100;
+    totalAutoGradable > 0 ? Math.round((correctCount / totalAutoGradable) * 100) : 100;
+
+  // Count question types for CBT Intro summary
+  const countByType = {
+    pg: allQuestions.filter((s) => s.tipe === "pilihan_ganda").length,
+    pgKompleks: allQuestions.filter((s) => s.tipe === "pilihan_ganda_kompleks").length,
+    benarSalah: allQuestions.filter((s) => s.tipe === "benar_salah").length,
+    menjodohkan: allQuestions.filter((s) => s.tipe === "menjodohkan").length,
+    isianSingkat: allQuestions.filter((s) => s.tipe === "isian_singkat").length,
+    essay: allQuestions.filter((s) => s.tipe === "essay").length
+  };
+
+  // Dedicated Full-Screen Style CBT Modal when running CBT exam
+  if (isCbtArenaActive) {
+    const activeUnified = unifiedCbtQuestions[currentQIdx]
+      ? [unifiedCbtQuestions[currentQIdx]]
+      : [];
+    return (
+      <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-start justify-center p-2 sm:p-4 overflow-y-auto animate-fadeIn">
+        <div className="w-full max-w-6xl my-2 sm:my-4">
+          <CbtExamWorkspace
+            examTitle={item.judul}
+            materiTitle={item.materi}
+            studentName={siswa.nama}
+            className={siswa.kelasId}
+            subjectName="PAI"
+            durationMinutes={Math.max(10, allQuestions.length * 2)}
+            secondsLeft={cbtSecondsLeft}
+            questions={unifiedCbtQuestions}
+            visibleQuestions={activeUnified}
+            currentIndex={currentQIdx}
+            perPage={1}
+            answersMap={cbtAnswersMap}
+            flaggedSet={cbtFlaggedSet}
+            onSelectIndex={(idx) => setCurrentQIdx(idx)}
+            onPrev={() => setCurrentQIdx((p) => Math.max(0, p - 1))}
+            onNext={() =>
+              setCurrentQIdx((p) =>
+                Math.min(unifiedCbtQuestions.length - 1, p + 1)
+              )
+            }
+            onAnswerChange={(qid, ans) =>
+              setCbtAnswersMap((prev) => ({ ...prev, [qid]: ans }))
+            }
+            onToggleFlag={(qid) =>
+              setCbtFlaggedSet((prev) => {
+                const next = new Set(prev);
+                if (next.has(qid)) next.delete(qid);
+                else next.add(qid);
+                return next;
+              })
+            }
+            onFinishClick={handleFinishCbtExam}
+            onExit={() => {
+              if (typeof window !== "undefined" && "speechSynthesis" in window) {
+                window.speechSynthesis.cancel();
+              }
+              onClose();
+            }}
+            exitLabel="Menu Utama"
+            syncStatus="synced"
+            isOnline={typeof navigator !== "undefined" ? navigator.onLine : true}
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto animate-fadeIn">
@@ -268,10 +508,10 @@ export default function SharedMediaPlayerModal({
             <div
               className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 shadow-md ${
                 item.type === "video"
-                  ? "bg-sky-500 text-white"
+                  ? "bg-sky-600 text-white"
                   : item.type === "game"
-                  ? "bg-emerald-500 text-white"
-                  : "bg-amber-400 text-slate-950"
+                  ? "bg-emerald-600 text-white"
+                  : "bg-[#0947B5] text-white"
               }`}
             >
               {item.type === "video" ? (
@@ -283,25 +523,34 @@ export default function SharedMediaPlayerModal({
               )}
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
+              <div
+                className={`text-xs font-medium flex items-center gap-2 flex-wrap ${
+                  isGameTheme ? "text-purple-200" : "text-slate-500"
+                }`}
+              >
                 <span
-                  className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md ${
+                  className={`font-bold ${
                     isGameTheme
-                      ? "bg-amber-400/20 text-amber-300"
-                      : "bg-emerald-100 text-emerald-800"
+                      ? "text-amber-300"
+                      : item.type === "lms"
+                      ? "text-[#0947B5]"
+                      : "text-emerald-800"
                   }`}
                 >
                   {item.type === "video"
-                    ? "VIDEO PEMBELAJARAN"
+                    ? "Video Pembelajaran"
                     : item.type === "game"
-                    ? "GAME KUIS INTERAKTIF"
-                    : "UJIAN CBT PAI"}
+                    ? "Game Kuis Interaktif"
+                    : "Ujian CBT PAI"}
                 </span>
-                <span className={`text-[11px] font-bold ${isGameTheme ? "text-purple-200" : "text-slate-500"}`}>
-                  {item.materi}
-                </span>
+                <span aria-hidden="true">·</span>
+                <span>{item.materi}</span>
               </div>
-              <h3 className={`text-base sm:text-lg font-black truncate ${isGameTheme ? "text-white" : "text-slate-900"}`}>
+              <h3
+                className={`text-base sm:text-lg font-bold truncate ${
+                  isGameTheme ? "text-white" : "text-slate-900"
+                }`}
+              >
                 {item.judul}
               </h3>
             </div>
@@ -336,16 +585,16 @@ export default function SharedMediaPlayerModal({
         {/* ==================== PHASE: INTRO (FOR LMS & GAME) ==================== */}
         {phase === "intro" && item.type !== "video" && (
           <div className="space-y-5 py-2">
-            <div className="p-5 rounded-2xl bg-gradient-to-br from-purple-50 via-indigo-50 to-amber-50/50 border border-purple-200 space-y-3">
+            <div className="p-5 rounded-2xl bg-[#f4f8ff] border border-blue-200 space-y-3">
               <div className="flex items-center justify-between flex-wrap gap-2">
-                <span className="text-xs font-black text-purple-950 flex items-center gap-1.5">
+                <span className="text-xs font-bold text-[#0A2C6E] flex items-center gap-1.5">
                   <Sparkles className="w-4 h-4 text-amber-500" />
                   <span>Instruksi dari Guru PAI ({item.guruNama}):</span>
                 </span>
                 {item.deadline && (
-                  <span className="text-[11px] font-bold text-amber-900 bg-amber-100 px-2.5 py-1 rounded-full border border-amber-300 flex items-center gap-1">
-                    <Clock className="w-3 h-3" />
-                    <span>Batas: {item.deadline.replace("T", " ")}</span>
+                  <span className="text-xs font-semibold text-amber-800 flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>Batas {item.deadline.replace("T", " ")}</span>
                   </span>
                 )}
               </div>
@@ -354,17 +603,38 @@ export default function SharedMediaPlayerModal({
               </p>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-2">
-                <div className="p-3 rounded-xl bg-white border border-purple-100 text-center">
-                  <span className="text-[10px] font-bold text-slate-500 block">Pilihan Ganda</span>
-                  <strong className="text-base font-black text-[#46178f]">{pgQuestions.length} Soal</strong>
+                <div className="p-3 rounded-xl bg-white border border-blue-100 text-center">
+                  <span className="text-[11px] font-medium text-slate-500 block">
+                    Total Soal
+                  </span>
+                  <strong className="text-base font-bold text-[#0947B5] tabular-nums">
+                    {allQuestions.length} Butir
+                  </strong>
                 </div>
-                <div className="p-3 rounded-xl bg-white border border-amber-100 text-center">
-                  <span className="text-[10px] font-bold text-slate-500 block">Uraian / Essay</span>
-                  <strong className="text-base font-black text-amber-700">{essayQuestions.length} Soal</strong>
+                <div className="p-3 rounded-xl bg-white border border-blue-100 text-center">
+                  <span className="text-[11px] font-medium text-slate-500 block">
+                    Komposisi Jenis
+                  </span>
+                  <strong className="text-xs font-bold text-slate-800 block mt-1">
+                    {[
+                      countByType.pg > 0 && `${countByType.pg} PG`,
+                      countByType.pgKompleks > 0 && `${countByType.pgKompleks} PGK`,
+                      countByType.benarSalah > 0 && `${countByType.benarSalah} B/S`,
+                      countByType.menjodohkan > 0 && `${countByType.menjodohkan} Jodoh`,
+                      countByType.isianSingkat > 0 && `${countByType.isianSingkat} Isian`,
+                      countByType.essay > 0 && `${countByType.essay} Esai`
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || "Campuran"}
+                  </strong>
                 </div>
-                <div className="p-3 rounded-xl bg-white border border-emerald-100 text-center col-span-2 sm:col-span-1">
-                  <span className="text-[10px] font-bold text-slate-500 block">Peserta</span>
-                  <strong className="text-xs font-black text-emerald-800 truncate block mt-1">{siswa.nama}</strong>
+                <div className="p-3 rounded-xl bg-white border border-blue-100 text-center col-span-2 sm:col-span-1">
+                  <span className="text-[11px] font-medium text-slate-500 block">
+                    Peserta
+                  </span>
+                  <strong className="text-xs font-bold text-emerald-800 truncate block mt-1">
+                    {siswa.nama}
+                  </strong>
                 </div>
               </div>
             </div>
@@ -372,19 +642,22 @@ export default function SharedMediaPlayerModal({
             <button
               type="button"
               onClick={handleStartPlay}
-              className="w-full py-4 bg-gradient-to-r from-[#46178f] via-indigo-700 to-emerald-600 hover:from-[#381273] hover:to-emerald-500 text-white font-black text-sm sm:text-base rounded-2xl shadow-xl transition transform active:scale-98 flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full py-4 bg-gradient-to-r from-[#0947B5] via-[#1262E2] to-[#0A4CB8] hover:from-[#083B99] hover:to-[#0E54CC] text-white font-bold text-sm sm:text-base rounded-2xl shadow-lg transition flex items-center justify-center gap-2 cursor-pointer"
             >
               <Play className="w-5 h-5 fill-white" />
-              <span>{item.type === "lms" ? "MULAI UJIAN CBT SEKARANG" : "MULAI PLAY / KERJAKAN SEKARANG"}</span>
+              <span>
+                {item.type === "lms"
+                  ? "MULAI UJIAN CBT SEKARANG"
+                  : "MULAI PLAY / KERJAKAN SEKARANG"}
+              </span>
               <ArrowRight className="w-5 h-5" />
             </button>
           </div>
         )}
 
-        {/* ==================== PHASE: PLAY (PG / GAME) ==================== */}
-        {phase === "play" && item.type !== "video" && currentQ && (
+        {/* ==================== PHASE: PLAY (LEGACY GAME ONLY) ==================== */}
+        {phase === "play" && item.type === "game" && currentQ && (
           <div className="space-y-5">
-            {/* Status bar */}
             <div className="flex items-center justify-between text-xs font-black flex-wrap gap-2">
               <span className="px-3 py-1 rounded-xl bg-purple-900/60 border border-purple-400/30 text-purple-200">
                 Soal {currentQIdx + 1} dari {pgQuestions.length}
@@ -395,16 +668,19 @@ export default function SharedMediaPlayerModal({
                   <span>Streak x{streak}</span>
                 </span>
                 <span className="px-3 py-1 rounded-xl bg-emerald-400/20 border border-emerald-400/50 text-emerald-300 font-mono">
-                  🏆 {gamePoints} Pts
+                  {gamePoints} Pts
                 </span>
               </div>
             </div>
 
-            {/* Timer bar */}
             <div className="space-y-1">
               <div className="flex items-center justify-between text-[11px] text-purple-200 font-bold">
-                <span>⏱️ Waktu Soal Ini:</span>
-                <span className={`font-mono font-black ${timer <= 5 ? "text-rose-400 animate-pulse" : "text-amber-300"}`}>
+                <span>Waktu Soal Ini:</span>
+                <span
+                  className={`font-mono font-black ${
+                    timer <= 5 ? "text-rose-400" : "text-amber-300"
+                  }`}
+                >
                   {timer} detik
                 </span>
               </div>
@@ -418,27 +694,25 @@ export default function SharedMediaPlayerModal({
               </div>
             </div>
 
-            {/* Question Card */}
             <div className="p-5 sm:p-6 rounded-3xl bg-white/10 border border-purple-400/30 backdrop-blur-md text-center space-y-2">
-              <span className="text-[10px] font-black uppercase tracking-wider text-amber-300 bg-black/40 px-3 py-1 rounded-full inline-block">
-                Pilihan Ganda • {item.materi}
+              <span className="text-xs font-semibold text-amber-300 block">
+                Pilihan Ganda · {item.materi}
               </span>
-              <h2 className="text-base sm:text-lg font-black text-white leading-relaxed">
+              <h2 className="text-base sm:text-lg font-bold text-white leading-relaxed">
                 {currentQ.pertanyaan}
               </h2>
             </div>
 
-            {/* 4 Wayground Answer Tiles */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {(currentQ.pilihan || []).map((opt, idx) => {
                 const isSelected = selectedOpt === idx;
                 const isCorrect = idx === currentQ.kunci;
                 const isAnswered = selectedOpt !== null;
                 const colors = [
-                  { bg: "bg-rose-600 hover:bg-rose-500", label: "▲ Opsi A" },
-                  { bg: "bg-blue-600 hover:bg-blue-500", label: "◆ Opsi B" },
-                  { bg: "bg-emerald-600 hover:bg-emerald-500", label: "● Opsi C" },
-                  { bg: "bg-amber-500 hover:bg-amber-400", label: "■ Opsi D" }
+                  { bg: "bg-rose-600 hover:bg-rose-500", label: "Opsi A" },
+                  { bg: "bg-blue-600 hover:bg-blue-500", label: "Opsi B" },
+                  { bg: "bg-emerald-600 hover:bg-emerald-500", label: "Opsi C" },
+                  { bg: "bg-amber-500 hover:bg-amber-400", label: "Opsi D" }
                 ];
                 const scheme = colors[idx % 4];
                 let btnCls = scheme.bg;
@@ -463,7 +737,9 @@ export default function SharedMediaPlayerModal({
                     <div className="flex items-center justify-between text-[11px] opacity-90 pb-1">
                       <span className="font-black uppercase">{scheme.label}</span>
                       {isAnswered && isCorrect && <span className="font-black">✓ BENAR</span>}
-                      {isAnswered && isSelected && !isCorrect && <span className="font-black">✗ SALAH</span>}
+                      {isAnswered && isSelected && !isCorrect && (
+                        <span className="font-black">✗ SALAH</span>
+                      )}
                     </div>
                     <span className="text-sm font-extrabold leading-snug">{opt}</span>
                   </button>
@@ -471,13 +747,16 @@ export default function SharedMediaPlayerModal({
               })}
             </div>
 
-            {/* Pembahasan & Next */}
             {selectedOpt !== null && (
               <div className="p-4 rounded-2xl bg-black/40 border border-purple-400/40 space-y-3 animate-fadeIn">
                 {item.showExplanations !== false && currentQ.pembahasan && (
                   <div className="space-y-1">
-                    <span className="text-xs font-black text-amber-300 block">📖 Pembahasan & Dalil:</span>
-                    <p className="text-xs text-purple-100 leading-relaxed">{currentQ.pembahasan}</p>
+                    <span className="text-xs font-black text-amber-300 block">
+                      Pembahasan &amp; Dalil:
+                    </span>
+                    <p className="text-xs text-purple-100 leading-relaxed">
+                      {currentQ.pembahasan}
+                    </p>
                   </div>
                 )}
 
@@ -490,8 +769,6 @@ export default function SharedMediaPlayerModal({
                     <span>
                       {currentQIdx + 1 < pgQuestions.length
                         ? "Lanjut Soal Berikutnya"
-                        : essayQuestions.length > 0
-                        ? `Lanjut ke Soal Essay (${essayQuestions.length})`
                         : "Selesai & Kirim Jawaban"}
                     </span>
                     <ArrowRight className="w-4 h-4" />
@@ -499,68 +776,6 @@ export default function SharedMediaPlayerModal({
                 </div>
               </div>
             )}
-          </div>
-        )}
-
-        {/* ==================== PHASE: ESSAY QUESTIONS ==================== */}
-        {phase === "essay" && essayQuestions.length > 0 && (
-          <div className="space-y-4">
-            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-between flex-wrap gap-2">
-              <div className="flex items-center gap-2">
-                <FileText className="w-4 h-4 text-amber-700" />
-                <span className="text-xs font-black text-amber-950">
-                  Bagian Soal Uraian / Essay ({essayQuestions.length} Butir)
-                </span>
-              </div>
-              {pgQuestions.length > 0 && (
-                <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2.5 py-0.5 rounded-full">
-                  ✓ Pilihan Ganda Selesai ({correctCount}/{pgQuestions.length} Benar)
-                </span>
-              )}
-            </div>
-
-            <div className="space-y-4">
-              {essayQuestions.map((eq, idx) => (
-                <div key={eq.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-start gap-2">
-                      <span className="w-6 h-6 rounded-lg bg-[#46178f] text-white text-xs font-black flex items-center justify-center shrink-0">
-                        {idx + 1}
-                      </span>
-                      <p className="text-xs sm:text-sm font-bold text-slate-900 leading-snug">
-                        {eq.pertanyaan}
-                      </p>
-                    </div>
-                    {eq.bobotNilai && (
-                      <span className="text-[10px] font-black text-amber-800 bg-amber-100 px-2 py-0.5 rounded shrink-0">
-                        {eq.bobotNilai} Poin
-                      </span>
-                    )}
-                  </div>
-
-                  <textarea
-                    rows={3}
-                    value={essayAnswers[eq.id] || ""}
-                    onChange={(e) =>
-                      setEssayAnswers({ ...essayAnswers, [eq.id]: e.target.value })
-                    }
-                    placeholder="Ketikkan jawaban uraian kamu secara lengkap dan jelas di sini..."
-                    className="w-full p-3 rounded-xl border border-slate-300 text-xs bg-white focus:outline-[#46178f]"
-                  />
-                </div>
-              ))}
-            </div>
-
-            <div className="pt-2 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={handleSubmitEssayAndFinish}
-                className="px-6 py-3 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-500 hover:to-teal-600 text-white font-black text-xs sm:text-sm rounded-xl shadow-lg flex items-center gap-2 cursor-pointer transition"
-              >
-                <Send className="w-4 h-4" />
-                <span>Kirim Semua Jawaban ke Guru</span>
-              </button>
-            </div>
           </div>
         )}
 
@@ -580,13 +795,12 @@ export default function SharedMediaPlayerModal({
               compact
             />
 
-            {/* Script & Dalil */}
             {item.videoData && (
               <div className="p-4 rounded-2xl bg-sky-50 border border-sky-200 space-y-2">
                 <div className="flex items-center justify-between">
                   <strong className="text-xs font-black text-sky-900 flex items-center gap-1.5">
                     <BookOpen className="w-4 h-4 text-sky-600" />
-                    <span>Ringkasan Materi & Dalil Naqli ({item.videoData.dalil})</span>
+                    <span>Ringkasan Materi &amp; Dalil Naqli ({item.videoData.dalil})</span>
                   </strong>
                   {!isPlaceholderYoutube && item.videoData.videoUrl && (
                     <a
@@ -607,7 +821,6 @@ export default function SharedMediaPlayerModal({
               </div>
             )}
 
-            {/* Student Reflection */}
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
               <label className="text-xs font-black text-slate-800 block">
                 Tuliskan Poin Penting / Hikmah dari Video Ini (Bukti Menyimak):
@@ -626,7 +839,7 @@ export default function SharedMediaPlayerModal({
                   className="px-5 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-500 hover:to-teal-600 text-white font-black text-xs rounded-xl shadow-md flex items-center gap-1.5 cursor-pointer"
                 >
                   <Check className="w-4 h-4" />
-                  <span>Tandai Selesai & Kirim ke Guru</span>
+                  <span>Tandai Selesai &amp; Kirim ke Guru</span>
                 </button>
               </div>
             </div>
@@ -641,54 +854,68 @@ export default function SharedMediaPlayerModal({
             </div>
 
             <div className="space-y-1">
-              <h4 className="text-xl font-black text-slate-900">
-                {item.type === "lms" ? "Alhamdulillah! Ujian CBT Selesai" : "Alhamdulillah! Tugas Media Ajar Selesai"}
+              <h4 className="text-xl font-bold text-slate-900">
+                {item.type === "lms"
+                  ? "Alhamdulillah! Ujian CBT Selesai"
+                  : "Alhamdulillah! Tugas Media Ajar Selesai"}
               </h4>
               <p className="text-xs text-slate-600">
-                Hasil pekerjaanmu pada <strong>{item.judul}</strong> telah tersimpan untuk {item.guruNama}.
+                Hasil pekerjaanmu pada <strong>{item.judul}</strong> telah tersimpan untuk{" "}
+                {item.guruNama}.
               </p>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-w-lg mx-auto">
               <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200">
-                <span className="text-[10px] font-bold text-emerald-700 uppercase block">
-                  {item.type === "video" ? "Status Video" : item.type === "lms" ? "Nilai CBT (PG)" : "Nilai PG / Game"}
+                <span className="text-[11px] font-medium text-emerald-700 block">
+                  {item.type === "video"
+                    ? "Status Video"
+                    : item.type === "lms"
+                    ? "Nilai CBT Otomatis"
+                    : "Nilai PG / Game"}
                 </span>
-                <strong className="text-2xl font-black text-emerald-900">
+                <strong className="text-2xl font-bold text-emerald-900 tabular-nums">
                   {item.type === "video" ? "100%" : `${existingSubmission?.scorePG ?? finalPct}`}
                 </strong>
               </div>
 
               {item.type !== "video" && (
-                <div className="p-3.5 rounded-2xl bg-purple-50 border border-purple-200">
-                  <span className="text-[10px] font-bold text-purple-700 uppercase block">Jawaban Benar</span>
-                  <strong className="text-2xl font-black text-[#46178f]">
-                    {existingSubmission?.correctCount ?? correctCount} / {existingSubmission?.totalPG ?? pgQuestions.length}
+                <div className="p-3.5 rounded-2xl bg-[#eff6ff] border border-blue-200">
+                  <span className="text-[11px] font-medium text-[#0947B5] block">
+                    Jawaban Benar
+                  </span>
+                  <strong className="text-2xl font-bold text-[#0947B5] tabular-nums">
+                    {existingSubmission?.correctCount ?? correctCount} /{" "}
+                    {existingSubmission?.totalPG ?? totalAutoGradable}
                   </strong>
                 </div>
               )}
 
               <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 col-span-2 sm:col-span-1">
-                <span className="text-[10px] font-bold text-amber-800 uppercase block">Status</span>
-                <strong className="text-xs font-black text-amber-950 block mt-1.5">
-                  {existingSubmission?.status || (essayQuestions.length > 0 ? "Menunggu Penilaian Essay" : "Tuntas")}
+                <span className="text-[11px] font-medium text-amber-800 block">Status</span>
+                <strong className="text-xs font-bold text-amber-950 block mt-1.5">
+                  {existingSubmission?.status ||
+                    (essayQuestions.length > 0 ? "Menunggu Penilaian Essay" : "Tuntas")}
                 </strong>
               </div>
             </div>
 
-            {/* Review PG & Essay answers if already completed */}
             {essayQuestions.length > 0 && (
               <div className="text-left space-y-2 max-w-xl mx-auto p-4 rounded-2xl bg-slate-50 border border-slate-200">
-                <strong className="text-xs font-black text-slate-800 block">
+                <strong className="text-xs font-bold text-slate-800 block">
                   Jawaban Uraian / Essay Kamu:
                 </strong>
                 {essayQuestions.map((eq, i) => (
-                  <div key={eq.id} className="p-2.5 rounded-xl bg-white border border-slate-200 text-xs space-y-1">
+                  <div
+                    key={eq.id}
+                    className="p-2.5 rounded-xl bg-white border border-slate-200 text-xs space-y-1"
+                  >
                     <p className="font-bold text-slate-900">
                       {i + 1}. {eq.pertanyaan}
                     </p>
                     <p className="text-slate-600 italic">
-                      Jawaban: {(existingSubmission?.essayAnswers?.[eq.id] ?? essayAnswers[eq.id]) || "-"}
+                      Jawaban:{" "}
+                      {(existingSubmission?.essayAnswers?.[eq.id] ?? essayAnswers[eq.id]) || "-"}
                     </p>
                   </div>
                 ))}
@@ -705,7 +932,7 @@ export default function SharedMediaPlayerModal({
                     handleStartPlay();
                   }
                 }}
-                className="px-4 py-2.5 bg-purple-100 hover:bg-purple-200 text-[#46178f] font-black text-xs rounded-xl flex items-center gap-1.5 cursor-pointer transition"
+                className="px-4 py-2.5 bg-[#ebf3ff] hover:bg-[#dbeafe] text-[#0947B5] font-bold text-xs rounded-xl flex items-center gap-1.5 cursor-pointer transition"
               >
                 <RotateCcw className="w-4 h-4" />
                 <span>
@@ -720,7 +947,7 @@ export default function SharedMediaPlayerModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-black text-xs rounded-xl cursor-pointer transition"
+                className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl cursor-pointer transition"
               >
                 Tutup
               </button>

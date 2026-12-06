@@ -5,20 +5,13 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Clock,
-  ChevronLeft,
-  ChevronRight,
-  Flag,
-  CheckCircle2,
-  Wifi,
-  WifiOff,
   AlertTriangle,
   Play,
-  Send,
   ShieldCheck,
   Award,
   ArrowLeft,
 } from "lucide-react";
+import CbtExamWorkspace, { UnifiedCbtQuestion } from "./CbtExamWorkspace";
 import {
   CbtExam,
   CbtStudent,
@@ -493,385 +486,72 @@ export default function CbtStudentExamRunner({
   }
 
   // =================== PHASE 2: ACTIVE CBT EXAM RUNNER ===================
-  const progressPct = questions.length > 0 ? Math.round((answeredCount / questions.length) * 100) : 0;
+  const unifiedQuestions: UnifiedCbtQuestion[] = useMemo(
+    () =>
+      questions.map((q) => ({
+        id: q.id,
+        order: q.order,
+        type: q.question_type,
+        text: q.question_text,
+        score: q.score,
+        imageUrl: q.question_image || q.illustration_url || null,
+        quranArabic: q.quran_arabic || null,
+        quranTranslation: q.quran_translation || null,
+        tableData: q.table_data || null,
+        audioUrl: q.audio_url || null,
+        videoUrl: q.video_url || null,
+        options:
+          q.question_type === "menjodohkan"
+            ? undefined
+            : (q.options as QuestionOptionItem[]),
+        matchingPairs:
+          q.question_type === "menjodohkan"
+            ? (q.options as MatchingPairOption[]).map((pair) => ({
+                id: pair.id,
+                left: pair.left,
+                rightPool: pair.rightPool || []
+              }))
+            : undefined,
+        difficulty: q.difficulty
+      })),
+    [questions]
+  );
+
+  const visibleUnifiedQuestions = useMemo(() => {
+    const visibleIds = new Set(visibleQuestions.map((v) => v.id));
+    return unifiedQuestions.filter((u) => visibleIds.has(u.id));
+  }, [unifiedQuestions, visibleQuestions]);
 
   return (
     <div className="space-y-4">
-      {/* Sticky Top Exam Status Bar */}
-      <div className="sticky top-2 z-20 p-3.5 sm:p-4 rounded-2xl bg-[#0B1B3B] text-white shadow-lg border border-sky-400/30 flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="font-display font-extrabold text-sm sm:text-base truncate">{exam.title}</h2>
-          <div className="text-[11px] text-sky-200 flex items-center gap-3 mt-0.5 tabular-nums">
-            <span>
-              Terjawab: <strong>{answeredCount}</strong> / {questions.length} ({progressPct}%)
-            </span>
-            <span className="flex items-center gap-1">
-              {isOnline && syncState !== "offline" ? (
-                <>
-                  <Wifi className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>{syncState === "saving" ? "Menyimpan..." : "Tersimpan"}</span>
-                </>
-              ) : (
-                <>
-                  <WifiOff className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Mode Offline (Antrean Lokal)</span>
-                </>
-              )}
-            </span>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <div
-            className={`px-3.5 py-2 rounded-xl font-mono-code font-extrabold text-sm sm:text-base flex items-center gap-2 tabular-nums ${
-              secondsLeft <= 300
-                ? "bg-red-500/20 text-red-300 border border-red-400/50"
-                : "bg-white/10 text-amber-300 border border-amber-400/30"
-            }`}
-          >
-            <Clock className="w-4 h-4" />
-            <span>{formatCountdown(secondsLeft)}</span>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowConfirmModal(true)}
-            className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs sm:text-sm flex items-center gap-1.5 cursor-pointer"
-          >
-            <Send className="w-3.5 h-3.5" />
-            <span>Selesai</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Progress Bar */}
-      <div className="h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-        <div
-          className="h-full bg-gradient-to-r from-sky-500 to-amber-400 cbt-transition"
-          style={{ width: `${progressPct}%` }}
-        />
-      </div>
-
-      {error && (
-        <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 text-xs text-red-700 dark:text-red-300 font-semibold">
-          {error}
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Question Area */}
-        <div className="lg:col-span-8 space-y-4">
-          {visibleQuestions.map((q) => {
-            const globalIdx = questions.findIndex((item) => item.id === q.id);
-            const curAns = answersMap[q.id] || {};
-            const isFlagged = flaggedSet.has(q.id);
-
-            return (
-              <div
-                key={q.id}
-                className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-[#0B1B3B] border border-slate-200/90 dark:border-slate-800 shadow-xs space-y-4"
-              >
-                <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
-                  <div className="flex items-center gap-2">
-                    <span className="px-2.5 py-1 rounded-lg bg-[#0B1B3B] dark:bg-sky-600 text-white font-display font-extrabold text-xs tabular-nums">
-                      Soal No. {globalIdx + 1}
-                    </span>
-                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                      Bobot {q.score}
-                    </span>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => toggleFlagQuestion(q.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 border cursor-pointer cbt-transition ${
-                      isFlagged
-                        ? "bg-amber-400 text-slate-950 border-amber-500"
-                        : "bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700"
-                    }`}
-                  >
-                    <Flag className="w-3.5 h-3.5" />
-                    <span>{isFlagged ? "Ditandai Ragu" : "Tandai Tinjau"}</span>
-                  </button>
-                </div>
-
-                {q.quran_arabic && (
-                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-1.5">
-                    <p className="font-arabic text-2xl text-right text-[#0B1B3B] dark:text-amber-200">
-                      {q.quran_arabic}
-                    </p>
-                    {q.quran_translation && (
-                      <p className="text-xs italic text-slate-600 dark:text-slate-400">
-                        "{q.quran_translation}"
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {q.question_image && (
-                  <img
-                    src={q.question_image}
-                    alt="Gambar soal"
-                    className="max-h-64 rounded-xl border border-slate-200 dark:border-slate-700 object-contain"
-                  />
-                )}
-
-                {q.table_data?.headers?.length ? (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-xs border border-slate-300 dark:border-slate-700">
-                      <thead className="bg-slate-100 dark:bg-slate-800">
-                        <tr>
-                          {q.table_data.headers.map((h, i) => (
-                            <th key={i} className="p-2 border border-slate-300 dark:border-slate-700 text-left">
-                              {h}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {q.table_data.rows.map((r, ri) => (
-                          <tr key={ri}>
-                            {r.map((cell, ci) => (
-                              <td key={ci} className="p-2 border border-slate-300 dark:border-slate-700">
-                                {cell}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : null}
-
-                {q.audio_url && (
-                  <audio controls src={q.audio_url} className="w-full" />
-                )}
-
-                {q.video_url && (
-                  <video controls src={q.video_url} className="w-full max-h-60 rounded-xl" />
-                )}
-
-                <p className="text-sm sm:text-base text-slate-900 dark:text-slate-100 leading-relaxed whitespace-pre-wrap font-medium">
-                  {q.question_text}
-                </p>
-
-                {/* Render Input based on Question Type */}
-                {(q.question_type === "pilihan_ganda" || q.question_type === "benar_salah") && (
-                  <div className="space-y-2.5 pt-1">
-                    {(q.options as QuestionOptionItem[]).map((opt) => {
-                      const selected = curAns.value === opt.key;
-                      return (
-                        <button
-                          key={opt.key}
-                          type="button"
-                          onClick={() => persistAnswer(q.id, { value: opt.key })}
-                          className={`w-full text-left p-3.5 rounded-xl border flex items-center gap-3 cursor-pointer cbt-transition ${
-                            selected
-                              ? "bg-sky-50 dark:bg-sky-900/50 border-sky-500 text-[#0B1B3B] dark:text-white font-bold shadow-xs"
-                              : "bg-slate-50/70 dark:bg-slate-900/50 border-slate-200 dark:border-slate-700 hover:border-sky-300"
-                          }`}
-                        >
-                          <span
-                            className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0 ${
-                              selected
-                                ? "bg-sky-600 text-white"
-                                : "bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600"
-                            }`}
-                          >
-                            {opt.key}
-                          </span>
-                          <span className="text-sm">{opt.text}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {q.question_type === "pilihan_ganda_kompleks" && (
-                  <div className="space-y-2.5 pt-1">
-                    <p className="text-xs font-semibold text-sky-600 dark:text-sky-300">
-                      Pilih satu atau lebih jawaban yang benar:
-                    </p>
-                    {(q.options as QuestionOptionItem[]).map((opt) => {
-                      const vals: string[] = Array.isArray(curAns.values) ? curAns.values : [];
-                      const selected = vals.includes(opt.key);
-                      return (
-                        <button
-                          key={opt.key}
-                          type="button"
-                          onClick={() => {
-                            const nextVals = selected
-                              ? vals.filter((x) => x !== opt.key)
-                              : [...vals, opt.key];
-                            persistAnswer(q.id, { values: nextVals });
-                          }}
-                          className={`w-full text-left p-3.5 rounded-xl border flex items-center gap-3 cursor-pointer cbt-transition ${
-                            selected
-                              ? "bg-sky-50 dark:bg-sky-900/50 border-sky-500 font-bold"
-                              : "bg-slate-50/70 dark:bg-slate-900/50 border-slate-200 dark:border-slate-700"
-                          }`}
-                        >
-                          <span
-                            className={`w-6 h-6 rounded flex items-center justify-center text-xs font-extrabold border shrink-0 ${
-                              selected
-                                ? "bg-sky-600 border-sky-600 text-white"
-                                : "border-slate-300 dark:border-slate-600"
-                            }`}
-                          >
-                            {selected ? "✓" : opt.key}
-                          </span>
-                          <span className="text-sm">{opt.text}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {q.question_type === "menjodohkan" && (
-                  <div className="space-y-3 pt-1">
-                    {(q.options as MatchingPairOption[]).map((pair) => {
-                      const chosenMap = curAns.pairs || {};
-                      return (
-                        <div
-                          key={pair.id}
-                          className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-3 items-center"
-                        >
-                          <div className="text-sm font-semibold">{pair.left}</div>
-                          <select
-                            value={chosenMap[pair.id] || ""}
-                            onChange={(e) => {
-                              const nextPairs = { ...chosenMap, [pair.id]: e.target.value };
-                              persistAnswer(q.id, { pairs: nextPairs });
-                            }}
-                            className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm"
-                          >
-                            <option value="">-- Pilih Pasangan --</option>
-                            {(pair.rightPool || []).map((rOpt, ri) => (
-                              <option key={ri} value={rOpt}>
-                                {rOpt}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {(q.question_type === "isian_singkat" || q.question_type === "esai") && (
-                  <div className="pt-1">
-                    <textarea
-                      rows={q.question_type === "esai" ? 5 : 2}
-                      value={curAns.text || ""}
-                      onChange={(e) => persistAnswer(q.id, { text: e.target.value })}
-                      placeholder={
-                        q.question_type === "isian_singkat"
-                          ? "Ketik jawaban singkat Anda di sini..."
-                          : "Uraikan jawaban esai Anda dengan lengkap dan jelas..."
-                      }
-                      className="w-full p-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
-                    />
-                  </div>
-                )}
-              </div>
-            );
-          })}
-
-          {/* Prev / Next Navigation Buttons */}
-          <div className="flex items-center justify-between pt-2">
-            <button
-              type="button"
-              disabled={currentIndex === 0}
-              onClick={() => setCurrentIndex((prev) => Math.max(0, prev - perPage))}
-              className="px-4 py-2.5 rounded-xl bg-white dark:bg-[#0B1B3B] border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
-            >
-              <ChevronLeft className="w-4 h-4" />
-              <span>Sebelumnya</span>
-            </button>
-
-            {currentIndex + perPage < questions.length ? (
-              <button
-                type="button"
-                onClick={() =>
-                  setCurrentIndex((prev) => Math.min(questions.length - 1, prev + perPage))
-                }
-                className="px-5 py-2.5 rounded-xl bg-[#0B1B3B] dark:bg-sky-600 text-white text-xs sm:text-sm font-bold flex items-center gap-1.5 cursor-pointer"
-              >
-                <span>Berikutnya</span>
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setShowConfirmModal(true)}
-                className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs sm:text-sm font-extrabold flex items-center gap-1.5 cursor-pointer"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Akhiri & Kumpulkan Ujian</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Square Question Number Grid Sidebar */}
-        <div className="lg:col-span-4 p-5 rounded-2xl bg-white dark:bg-[#0B1B3B] border border-slate-200/90 dark:border-slate-800 shadow-xs space-y-4">
-          <h3 className="font-display text-sm font-extrabold text-[#0B1B3B] dark:text-white">
-            Navigasi Nomor Soal
-          </h3>
-
-          <div className="grid grid-cols-5 gap-2">
-            {questions.map((q, idx) => {
-              const isCurrent =
-                idx >= Math.floor(currentIndex / perPage) * perPage &&
-                idx < Math.floor(currentIndex / perPage) * perPage + perPage;
-              const answered = isQuestionAnswered(q);
-              const flagged = flaggedSet.has(q.id);
-
-              let cls =
-                "bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700";
-              if (answered) {
-                cls = "bg-sky-600 text-white border-sky-700";
-              }
-              if (flagged) {
-                cls = "bg-amber-400 text-slate-950 border-amber-500";
-              }
-              if (isCurrent) {
-                cls += " ring-2 ring-offset-2 ring-[#0B1B3B] dark:ring-amber-400";
-              }
-
-              return (
-                <button
-                  key={q.id}
-                  type="button"
-                  onClick={() => setCurrentIndex(idx)}
-                  className={`aspect-square rounded-xl border font-display font-extrabold text-xs flex items-center justify-center cursor-pointer tabular-nums cbt-transition ${cls}`}
-                >
-                  {idx + 1}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="grid grid-cols-2 gap-2 text-[11px] pt-2 border-t border-slate-100 dark:border-slate-800">
-            <div className="flex items-center gap-2">
-              <span className="w-3.5 h-3.5 rounded bg-sky-600 inline-block" />
-              <span>Sudah Dijawab</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="w-3.5 h-3.5 rounded bg-slate-200 dark:bg-slate-800 inline-block" />
-              <span>Belum Dijawab</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="w-3.5 h-3.5 rounded bg-amber-400 inline-block" />
-              <span>Ditandai Review</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="w-3.5 h-3.5 rounded ring-2 ring-[#0B1B3B] dark:ring-amber-400 inline-block" />
-              <span>Sedang Dibuka</span>
-            </div>
-          </div>
-        </div>
-      </div>
+      <CbtExamWorkspace
+        examTitle={exam.title}
+        materiTitle={exam.material_name || exam.title}
+        studentName={student.full_name}
+        className={student.classes?.class_name || `Kelas ${exam.grade_level}`}
+        subjectName="PAI"
+        durationMinutes={exam.duration}
+        secondsLeft={secondsLeft}
+        questions={unifiedQuestions}
+        visibleQuestions={visibleUnifiedQuestions}
+        currentIndex={currentIndex}
+        perPage={perPage}
+        answersMap={answersMap}
+        flaggedSet={flaggedSet}
+        onSelectIndex={(idx) => setCurrentIndex(idx)}
+        onPrev={() => setCurrentIndex((prev) => Math.max(0, prev - perPage))}
+        onNext={() =>
+          setCurrentIndex((prev) => Math.min(questions.length - 1, prev + perPage))
+        }
+        onAnswerChange={(qid, ans) => persistAnswer(qid, ans)}
+        onToggleFlag={(qid) => toggleFlagQuestion(qid)}
+        onFinishClick={() => setShowConfirmModal(true)}
+        onExit={onExit}
+        exitLabel="Menu Utama"
+        syncStatus={syncState}
+        isOnline={isOnline}
+        errorMsg={error}
+      />
 
       {/* Confirmation Modal */}
       {showConfirmModal && (

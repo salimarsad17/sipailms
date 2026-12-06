@@ -1334,7 +1334,19 @@ export class DataService {
   }
 
   static savePerangkatAjar(data: PerangkatAjar[]): void {
-    saveToStorage(STORAGE_KEYS.PERANGKAT, data);
+    try {
+      if (typeof window === "undefined" || typeof localStorage === "undefined") return;
+      localStorage.setItem(STORAGE_KEYS.PERANGKAT, JSON.stringify(data));
+    } catch {
+      // If oversized fileData exceeds ~5MB localStorage quota, store lightweight metadata
+      // (full binary/parsed data remains stored in IndexedDB)
+      const lightweight = data.map((item) => ({
+        ...item,
+        fileData: item.fileData && item.fileData.length > 120000 ? undefined : item.fileData,
+        downloadUrl: item.downloadUrl && item.downloadUrl.startsWith("data:") ? "#" : item.downloadUrl
+      }));
+      saveToStorage(STORAGE_KEYS.PERANGKAT, lightweight);
+    }
   }
 
   static getBahanAjar(): BahanAjarItem[] {

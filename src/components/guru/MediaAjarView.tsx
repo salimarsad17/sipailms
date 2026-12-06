@@ -44,7 +44,10 @@ import {
   Users,
   Copy,
   FileText,
-  Send
+  Send,
+  ArrowLeft,
+  Monitor,
+  Eye
 } from "lucide-react";
 import { DEFAULT_KURIKULUM_PAI_SMP } from "../../data/kurikulumPaiSmp";
 import { Kelas } from "../../types";
@@ -53,8 +56,14 @@ import {
   SharedMediaAjarItem,
   SharedMediaSubmission,
   SharedMediaSoalItem,
+  SharedMediaSoalType,
+  SharedMediaMatchingPair,
   SHARED_MEDIA_UPDATED_EVENT
 } from "../../services/sharedMediaAjarStorage";
+import CbtExamWorkspace, {
+  CbtUnifiedQuestionType,
+  UnifiedCbtQuestion
+} from "../cbt/CbtExamWorkspace";
 import PaiVideoPlayer from "../common/PaiVideoPlayer";
 import MediaFileViewerModal, { MediaViewerData } from "../common/MediaFileViewerModal";
 import {
@@ -69,6 +78,7 @@ import {
   isIndexedDbVideoUrl
 } from "../../services/videoBlobStorage";
 import PaiSmartGameGeneratorGuru from "../pai-game/PaiSmartGameGeneratorGuru";
+import { PaiGameOfflineStore } from "../../services/paiGameOfflineStore";
 
 interface MediaAjarViewProps {
   guruNama?: string;
@@ -112,13 +122,20 @@ export interface QuizQuestion {
 
 export interface LmsSoalItem {
   id: string;
-  tipe: "pilihan_ganda" | "essay";
+  tipe: SharedMediaSoalType;
   pertanyaan: string;
-  pilihan?: string[]; // for PG: 4 choices
-  kunci?: number; // 0, 1, 2, 3
-  kunciEssay?: string; // for Essay: pedoman penskoran / kunci jawaban
+  pilihan?: string[]; // PG & PG Kompleks
+  kunci?: number; // PG tunggal: index 0..n
+  kunciKompleks?: number[]; // PG Kompleks: array of indices
+  kunciBenarSalah?: "BENAR" | "SALAH"; // Benar / Salah
+  pasanganJodoh?: SharedMediaMatchingPair[]; // Menjodohkan
+  kunciIsian?: string[]; // Isian Singkat (daftar jawaban yang diterima)
+  kunciEssay?: string; // Essay: pedoman penskoran / kunci jawaban
   pembahasan?: string;
   bobotNilai?: number;
+  gambarUrl?: string;
+  dalilArab?: string;
+  dalilTerjemahan?: string;
 }
 
 export interface LmsPaket {
@@ -410,6 +427,10 @@ export default function MediaAjarView({
   const [videoAutoPlay, setVideoAutoPlay] = useState<boolean>(false);
   const [isUploadingVideo, setIsUploadingVideo] = useState<boolean>(false);
   const [videoViewerModalData, setVideoViewerModalData] = useState<MediaViewerData | null>(null);
+  const [videoRightTab, setVideoRightTab] = useState<"playlist" | "shared">("playlist");
+
+  // ==================== CBT SCREEN STATES ====================
+  const [cbtStatusFilter, setCbtStatusFilter] = useState<"SEMUA" | "Aktif" | "Draft">("SEMUA");
 
   // ==================== GAME STATES ====================
   const [activeGameType, setActiveGameType] = useState<"kuis" | "tebak">("kuis");
@@ -423,6 +444,7 @@ export default function MediaAjarView({
   const [isUploadModalOpen, setIsUploadModalOpen] = useState<boolean>(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState<boolean>(false);
   const [isAiModalOpen, setIsAiModalOpen] = useState<boolean>(false);
+  const [monitorFilterType, setMonitorFilterType] = useState<"ALL" | "video" | "game" | "lms">("ALL");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // Currently Editing Item
@@ -434,18 +456,20 @@ export default function MediaAjarView({
   // ==================== WAYGROUND LMS INTERACTIVE STATES ====================
   const [gamePinInput, setGamePinInput] = useState<string>("");
 
-  // 1. Wayground Live Game Arena Modal
+  // 1. CBT Live Simulation Modal States
   const [isWaygroundGameOpen, setIsWaygroundGameOpen] = useState<boolean>(false);
   const [waygroundGamePin, setWaygroundGamePin] = useState<string>("842 109");
   const [waygroundSelectedPaket, setWaygroundSelectedPaket] = useState<LmsPaket | null>(null);
   const [waygroundPhase, setWaygroundPhase] = useState<"lobby" | "game" | "podium">("lobby");
-  const [waygroundQuestionIdx, setWaygroundQuestionIdx] = useState<number>(0);
   const [waygroundScore, setWaygroundScore] = useState<number>(0);
-  const [waygroundStreak, setWaygroundStreak] = useState<number>(1);
-  const [waygroundSelectedAns, setWaygroundSelectedAns] = useState<number | null>(null);
   const [waygroundSound, setWaygroundSound] = useState<boolean>(true);
-  const [waygroundTimer, setWaygroundTimer] = useState<number>(20);
   const [waygroundCorrectCount, setWaygroundCorrectCount] = useState<number>(0);
+  const [simGradableCount, setSimGradableCount] = useState<number>(0);
+  const [simCurrentIdx, setSimCurrentIdx] = useState<number>(0);
+  const [simAnswersMap, setSimAnswersMap] = useState<Record<string, Record<string, any>>>({});
+  const [simFlaggedSet, setSimFlaggedSet] = useState<Set<string>>(new Set());
+  const [simSecondsLeft, setSimSecondsLeft] = useState<number>(15 * 60);
+  const [simShowExplanation, setSimShowExplanation] = useState<boolean>(true);
 
   // 2. Wayground PR (Homework) Modal
   const [isAssignPrOpen, setIsAssignPrOpen] = useState<boolean>(false);
@@ -501,17 +525,28 @@ export default function MediaAjarView({
   // ==================== LMS SOAL MANAGEMENT STATES (FOR EDIT MODAL) ====================
   const [lmsEditingSoalList, setLmsEditingSoalList] = useState<LmsSoalItem[]>([]);
   const [lmsActiveSoalTab, setLmsActiveSoalTab] = useState<"list" | "input" | "upload">("list");
-  const [lmsFilterSoalType, setLmsFilterSoalType] = useState<"semua" | "pilihan_ganda" | "essay">("semua");
+  const [lmsFilterSoalType, setLmsFilterSoalType] = useState<"semua" | SharedMediaSoalType>("semua");
   const [isInlineAddingSoal, setIsInlineAddingSoal] = useState<boolean>(false);
-  
-  // New Question Form state
-  const [lmsNewSoalType, setLmsNewSoalType] = useState<"pilihan_ganda" | "essay">("pilihan_ganda");
+
+  // New Question Form state (All 6 CBT Question Types)
+  const [lmsNewSoalType, setLmsNewSoalType] = useState<SharedMediaSoalType>("pilihan_ganda");
   const [lmsNewQuestion, setLmsNewQuestion] = useState<string>("");
   const [lmsNewOptions, setLmsNewOptions] = useState<string[]>(["", "", "", ""]);
   const [lmsNewKey, setLmsNewKey] = useState<number>(0);
+  const [lmsNewKompleksKeys, setLmsNewKompleksKeys] = useState<number[]>([0]);
+  const [lmsNewBenarSalahKey, setLmsNewBenarSalahKey] = useState<"BENAR" | "SALAH">("BENAR");
+  const [lmsNewPasanganJodoh, setLmsNewPasanganJodoh] = useState<{ left: string; right: string }[]>([
+    { left: "", right: "" },
+    { left: "", right: "" },
+    { left: "", right: "" }
+  ]);
+  const [lmsNewIsianKey, setLmsNewIsianKey] = useState<string>("");
   const [lmsNewEssayKey, setLmsNewEssayKey] = useState<string>("");
   const [lmsNewPembahasan, setLmsNewPembahasan] = useState<string>("");
   const [lmsNewBobot, setLmsNewBobot] = useState<number>(20);
+  const [lmsNewGambarUrl, setLmsNewGambarUrl] = useState<string>("");
+  const [lmsNewDalilArab, setLmsNewDalilArab] = useState<string>("");
+  const [lmsNewDalilTerjemahan, setLmsNewDalilTerjemahan] = useState<string>("");
 
   // Upload/Import Soal state
   const [lmsUploadText, setLmsUploadText] = useState<string>("");
@@ -575,11 +610,53 @@ export default function MediaAjarView({
 
   const filteredLms = lmsList.filter((m) => {
     const matchKelas = selectedKelas === "SEMUA" || m.kelas === selectedKelas;
+    const matchStatus = cbtStatusFilter === "SEMUA" || m.status === cbtStatusFilter;
     const matchSearch =
       m.judul.toLowerCase().includes(searchQuery.toLowerCase()) ||
       m.materi.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchKelas && matchSearch;
+    return matchKelas && matchStatus && matchSearch;
   });
+
+  const sharedVideos = useMemo(
+    () => sharedToSiswaList.filter((item) => item.type === "video"),
+    [sharedToSiswaList]
+  );
+
+  const sharedCbtItems = useMemo(
+    () => sharedToSiswaList.filter((item) => item.type === "lms"),
+    [sharedToSiswaList]
+  );
+
+  const sharedGameItems = useMemo(
+    () => sharedToSiswaList.filter((item) => item.type === "game"),
+    [sharedToSiswaList]
+  );
+
+  const paiGamesCount = useMemo(() => {
+    try {
+      return PaiGameOfflineStore.getGames("guru").length;
+    } catch {
+      return 0;
+    }
+  }, [activeCategory]);
+
+  const handleSwitchCategory = (cat: ActiveCategory) => {
+    setActiveCategory(cat);
+    setSearchQuery("");
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  };
+
+  const openMonitorForType = (type: "ALL" | "video" | "game" | "lms") => {
+    setMonitorFilterType(type);
+    const firstMatch =
+      type === "ALL"
+        ? sharedToSiswaList[0]
+        : sharedToSiswaList.find((item) => item.type === type) || sharedToSiswaList[0];
+    setSelectedMonitorMediaId(firstMatch?.id || "");
+    setIsMonitorSharedModalOpen(true);
+  };
 
   // Get pre-loaded topics for chosen AI Class
   const classCurriculum = DEFAULT_KURIKULUM_PAI_SMP.find((k) => k.kelas === aiKelas);
@@ -947,6 +1024,27 @@ export default function MediaAjarView({
     }
   };
 
+  const resetLmsNewSoalDraft = (nextType: SharedMediaSoalType = "pilihan_ganda") => {
+    setLmsNewSoalType(nextType);
+    setLmsNewQuestion("");
+    setLmsNewOptions(["", "", "", ""]);
+    setLmsNewKey(0);
+    setLmsNewKompleksKeys([0]);
+    setLmsNewBenarSalahKey("BENAR");
+    setLmsNewPasanganJodoh([
+      { left: "", right: "" },
+      { left: "", right: "" },
+      { left: "", right: "" }
+    ]);
+    setLmsNewIsianKey("");
+    setLmsNewEssayKey("");
+    setLmsNewPembahasan("");
+    setLmsNewBobot(20);
+    setLmsNewGambarUrl("");
+    setLmsNewDalilArab("");
+    setLmsNewDalilTerjemahan("");
+  };
+
   // Edit LMS
   const handleEditLms = (item: LmsPaket) => {
     setEditingItemType("lms");
@@ -957,7 +1055,6 @@ export default function MediaAjarView({
     setFormMateri(item.materi);
     setFormDeskripsi(item.deskripsi);
 
-    // Load existing questions or initialize from default
     if (item.soalList && item.soalList.length > 0) {
       setLmsEditingSoalList([...item.soalList]);
     } else {
@@ -967,60 +1064,149 @@ export default function MediaAjarView({
     setLmsActiveSoalTab("list");
     setLmsFilterSoalType("semua");
     setIsInlineAddingSoal(false);
-    setLmsNewSoalType("pilihan_ganda");
-    setLmsNewQuestion("");
-    setLmsNewOptions(["", "", "", ""]);
-    setLmsNewKey(0);
-    setLmsNewEssayKey("");
-    setLmsNewPembahasan("");
-    setLmsNewBobot(20);
+    resetLmsNewSoalDraft("pilihan_ganda");
     setLmsUploadText("");
     setLmsUploadedFileName("");
     setIsEditModalOpen(true);
   };
 
-  // Soal Management Handlers for LMS Edit
-  const handleAddLmsSoal = () => {
-    if (!lmsNewQuestion.trim()) {
-      alert("Teks pertanyaan soal tidak boleh kosong!");
+  const handleUploadLmsSoalImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      showToast("Pilih berkas gambar (PNG, JPG, WEBP) untuk ilustrasi soal.");
       return;
     }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setLmsNewGambarUrl(reader.result);
+        showToast(`Gambar ilustrasi "${file.name}" berhasil dimuat.`);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // Soal Management Handlers for LMS Edit (Supports all 6 CBT types)
+  const handleAddLmsSoal = () => {
+    if (!lmsNewQuestion.trim()) {
+      showToast("Teks pertanyaan soal tidak boleh kosong!");
+      return;
+    }
+
+    const commonExtras = {
+      pembahasan: lmsNewPembahasan.trim() || undefined,
+      bobotNilai: lmsNewBobot || 20,
+      gambarUrl: lmsNewGambarUrl.trim() || undefined,
+      dalilArab: lmsNewDalilArab.trim() || undefined,
+      dalilTerjemahan: lmsNewDalilTerjemahan.trim() || undefined
+    };
 
     if (lmsNewSoalType === "pilihan_ganda") {
       const validOptions = lmsNewOptions.map((o) => o.trim()).filter(Boolean);
       if (validOptions.length < 2) {
-        alert("Pilihan Ganda harus memiliki minimal 2 pilihan jawaban yang terisi!");
+        showToast("Pilihan Ganda harus memiliki minimal 2 pilihan jawaban yang terisi!");
         return;
       }
       const newSoal: LmsSoalItem = {
-        id: "soal-" + Date.now(),
+        id: "pg-" + Date.now(),
         tipe: "pilihan_ganda",
         pertanyaan: lmsNewQuestion.trim(),
         pilihan: lmsNewOptions.map((o, idx) => o.trim() || `Pilihan ${String.fromCharCode(65 + idx)}`),
         kunci: lmsNewKey,
-        pembahasan: lmsNewPembahasan.trim() || "Pembahasan materi terpadu."
+        ...commonExtras,
+        pembahasan: commonExtras.pembahasan || "Pembahasan materi terpadu."
       };
-      setLmsEditingSoalList([...lmsEditingSoalList, newSoal]);
+      setLmsEditingSoalList((prev) => [...prev, newSoal]);
       showToast("✓ Soal Pilihan Ganda berhasil ditambahkan ke bank soal!");
+    } else if (lmsNewSoalType === "pilihan_ganda_kompleks") {
+      const validOptions = lmsNewOptions.map((o) => o.trim()).filter(Boolean);
+      if (validOptions.length < 2) {
+        showToast("PG Kompleks minimal memiliki 2 pilihan jawaban terisi!");
+        return;
+      }
+      const cleanKeys = Array.from(new Set<number>(lmsNewKompleksKeys)).filter(
+        (k: number) => k >= 0 && k < lmsNewOptions.length
+      );
+      if (cleanKeys.length === 0) {
+        showToast("Tandai minimal 1 jawaban benar untuk PG Kompleks!");
+        return;
+      }
+      const newSoal: LmsSoalItem = {
+        id: "pgk-" + Date.now(),
+        tipe: "pilihan_ganda_kompleks",
+        pertanyaan: lmsNewQuestion.trim(),
+        pilihan: lmsNewOptions.map((o, idx) => o.trim() || `Opsi ${String.fromCharCode(65 + idx)}`),
+        kunciKompleks: cleanKeys,
+        ...commonExtras,
+        pembahasan: commonExtras.pembahasan || "Pembahasan PG Kompleks terpadu."
+      };
+      setLmsEditingSoalList((prev) => [...prev, newSoal]);
+      showToast("✓ Soal Pilihan Ganda Kompleks berhasil ditambahkan!");
+    } else if (lmsNewSoalType === "benar_salah") {
+      const newSoal: LmsSoalItem = {
+        id: "bs-" + Date.now(),
+        tipe: "benar_salah",
+        pertanyaan: lmsNewQuestion.trim(),
+        kunciBenarSalah: lmsNewBenarSalahKey,
+        ...commonExtras,
+        pembahasan: commonExtras.pembahasan || `Pernyataan bernilai ${lmsNewBenarSalahKey}.`
+      };
+      setLmsEditingSoalList((prev) => [...prev, newSoal]);
+      showToast("✓ Soal Benar / Salah berhasil ditambahkan!");
+    } else if (lmsNewSoalType === "menjodohkan") {
+      const validPairs = lmsNewPasanganJodoh.filter((p) => p.left.trim() && p.right.trim());
+      if (validPairs.length < 2) {
+        showToast("Menjodohkan minimal memerlukan 2 pasangan pernyataan & jodohan yang terisi!");
+        return;
+      }
+      const newSoal: LmsSoalItem = {
+        id: "jdh-" + Date.now(),
+        tipe: "menjodohkan",
+        pertanyaan: lmsNewQuestion.trim(),
+        pasanganJodoh: validPairs.map((p, idx) => ({
+          id: `pair-${Date.now()}-${idx}`,
+          kiri: p.left.trim(),
+          kanan: p.right.trim()
+        })),
+        ...commonExtras,
+        pembahasan: commonExtras.pembahasan || "Pasangan konsep yang sesuai."
+      };
+      setLmsEditingSoalList((prev) => [...prev, newSoal]);
+      showToast("✓ Soal Menjodohkan berhasil ditambahkan!");
+    } else if (lmsNewSoalType === "isian_singkat") {
+      if (!lmsNewIsianKey.trim()) {
+        showToast("Masukkan kunci jawaban singkat terlebih dahulu!");
+        return;
+      }
+      const parsedKeys = lmsNewIsianKey
+        .split("|")
+        .map((v) => v.trim())
+        .filter(Boolean);
+      const newSoal: LmsSoalItem = {
+        id: "is-" + Date.now(),
+        tipe: "isian_singkat",
+        pertanyaan: lmsNewQuestion.trim(),
+        kunciIsian: parsedKeys.length > 0 ? parsedKeys : [lmsNewIsianKey.trim()],
+        ...commonExtras,
+        pembahasan: commonExtras.pembahasan || `Jawaban tepat: ${lmsNewIsianKey.trim()}`
+      };
+      setLmsEditingSoalList((prev) => [...prev, newSoal]);
+      showToast("✓ Soal Isian Singkat berhasil ditambahkan!");
     } else {
       const newSoal: LmsSoalItem = {
         id: "essay-" + Date.now(),
         tipe: "essay",
         pertanyaan: lmsNewQuestion.trim(),
         kunciEssay: lmsNewEssayKey.trim() || "Pedoman penskoran / kunci jawaban uraian.",
-        pembahasan: lmsNewPembahasan.trim() || "Rubrik kriteria penilaian.",
-        bobotNilai: lmsNewBobot || 20
+        ...commonExtras,
+        pembahasan: commonExtras.pembahasan || "Rubrik kriteria penilaian."
       };
-      setLmsEditingSoalList([...lmsEditingSoalList, newSoal]);
-      showToast("✓ Soal Essay / Uraian berhasil ditambahkan ke bank soal!");
+      setLmsEditingSoalList((prev) => [...prev, newSoal]);
+      showToast("✓ Soal Esai / Uraian berhasil ditambahkan ke bank soal!");
     }
 
-    // Reset inputs
-    setLmsNewQuestion("");
-    setLmsNewOptions(["", "", "", ""]);
-    setLmsNewKey(0);
-    setLmsNewEssayKey("");
-    setLmsNewPembahasan("");
+    resetLmsNewSoalDraft(lmsNewSoalType);
     setLmsActiveSoalTab("list");
     setIsInlineAddingSoal(false);
   };
@@ -1033,7 +1219,7 @@ export default function MediaAjarView({
   };
 
   const handleClearAllLmsSoal = () => {
-    if (window.confirm("Apakah Anda yakin ingin menghapus SELURUH soal (Pilihan Ganda & Essay) dalam paket ini?")) {
+    if (window.confirm("Apakah Anda yakin ingin menghapus SELURUH soal dalam paket CBT ini?")) {
       setLmsEditingSoalList([]);
       showToast("Seluruh soal dalam paket telah dikosongkan.");
     }
@@ -1057,25 +1243,53 @@ export default function MediaAjarView({
 
   const handleProcessUploadSoal = () => {
     if (!lmsUploadText.trim()) {
-      alert("Silakan pilih berkas atau tempel teks naskah soal terlebih dahulu!");
+      showToast("Silakan pilih berkas atau tempel teks naskah soal terlebih dahulu!");
       return;
     }
 
     try {
-      // 1. Try parsing JSON
       if (lmsUploadText.trim().startsWith("[") || lmsUploadText.trim().startsWith("{")) {
         const parsed = JSON.parse(lmsUploadText);
         const items = Array.isArray(parsed) ? parsed : [parsed];
-        const newItems: LmsSoalItem[] = items.map((item, idx) => ({
-          id: "imp-" + Date.now() + "-" + idx,
-          tipe: item.tipe === "essay" ? "essay" : "pilihan_ganda",
-          pertanyaan: item.pertanyaan || item.soal || `Soal ${idx + 1}`,
-          pilihan: Array.isArray(item.pilihan) ? item.pilihan : ["A", "B", "C", "D"],
-          kunci: typeof item.kunci === "number" ? item.kunci : 0,
-          kunciEssay: item.kunciEssay || item.jawaban || "",
-          pembahasan: item.pembahasan || item.dalil || "",
-          bobotNilai: item.bobotNilai || 20
-        }));
+        const allowedTypes: SharedMediaSoalType[] = [
+          "pilihan_ganda",
+          "pilihan_ganda_kompleks",
+          "benar_salah",
+          "menjodohkan",
+          "isian_singkat",
+          "essay"
+        ];
+        const newItems: LmsSoalItem[] = items.map((item, idx) => {
+          const rawTipe = item.tipe === "esai" ? "essay" : item.tipe;
+          const tipe: SharedMediaSoalType = allowedTypes.includes(rawTipe) ? rawTipe : "pilihan_ganda";
+          return {
+            id: "imp-" + Date.now() + "-" + idx,
+            tipe,
+            pertanyaan: item.pertanyaan || item.soal || `Soal ${idx + 1}`,
+            pilihan: Array.isArray(item.pilihan) ? item.pilihan : ["Opsi A", "Opsi B", "Opsi C", "Opsi D"],
+            kunci: typeof item.kunci === "number" ? item.kunci : 0,
+            kunciKompleks: Array.isArray(item.kunciKompleks) ? item.kunciKompleks : undefined,
+            kunciBenarSalah:
+              item.kunciBenarSalah === "SALAH" || item.kunciBenarSalah === "BENAR"
+                ? item.kunciBenarSalah
+                : undefined,
+            pasanganJodoh: Array.isArray(item.pasanganJodoh) ? item.pasanganJodoh : undefined,
+            kunciIsian: Array.isArray(item.kunciIsian)
+              ? item.kunciIsian
+              : item.kunciIsian
+              ? String(item.kunciIsian)
+                  .split("|")
+                  .map((v: string) => v.trim())
+                  .filter(Boolean)
+              : undefined,
+            kunciEssay: item.kunciEssay || item.jawaban || "",
+            pembahasan: item.pembahasan || item.dalil || "",
+            bobotNilai: item.bobotNilai || 20,
+            gambarUrl: item.gambarUrl || undefined,
+            dalilArab: item.dalilArab || undefined,
+            dalilTerjemahan: item.dalilTerjemahan || undefined
+          };
+        });
         setLmsEditingSoalList([...lmsEditingSoalList, ...newItems]);
         showToast(`✓ Berhasil mengimpor ${newItems.length} butir soal dari JSON!`);
         setLmsActiveSoalTab("list");
@@ -1085,7 +1299,6 @@ export default function MediaAjarView({
       // Fallback to text parsing
     }
 
-    // 2. Parse plain text line by line
     const lines = lmsUploadText.split("\n").map((l) => l.trim()).filter(Boolean);
     const parsedItems: LmsSoalItem[] = [];
     let currentSoal: Partial<LmsSoalItem> | null = null;
@@ -1093,7 +1306,8 @@ export default function MediaAjarView({
 
     const flushCurrent = () => {
       if (currentSoal && currentSoal.pertanyaan) {
-        if (currentSoal.tipe === "essay") {
+        const tipe = currentSoal.tipe || "pilihan_ganda";
+        if (tipe === "essay") {
           parsedItems.push({
             id: "imp-ess-" + Date.now() + "-" + parsedItems.length,
             tipe: "essay",
@@ -1102,13 +1316,30 @@ export default function MediaAjarView({
             pembahasan: currentSoal.pembahasan || "",
             bobotNilai: 20
           });
+        } else if (tipe === "benar_salah") {
+          parsedItems.push({
+            id: "imp-bs-" + Date.now() + "-" + parsedItems.length,
+            tipe: "benar_salah",
+            pertanyaan: currentSoal.pertanyaan,
+            kunciBenarSalah: currentSoal.kunciBenarSalah || "BENAR",
+            pembahasan: currentSoal.pembahasan || ""
+          });
+        } else if (tipe === "isian_singkat") {
+          parsedItems.push({
+            id: "imp-is-" + Date.now() + "-" + parsedItems.length,
+            tipe: "isian_singkat",
+            pertanyaan: currentSoal.pertanyaan,
+            kunciIsian: currentSoal.kunciIsian || ["-"],
+            pembahasan: currentSoal.pembahasan || ""
+          });
         } else {
           parsedItems.push({
             id: "imp-pg-" + Date.now() + "-" + parsedItems.length,
-            tipe: "pilihan_ganda",
+            tipe,
             pertanyaan: currentSoal.pertanyaan,
             pilihan: currentOptions.length >= 2 ? currentOptions : ["Opsi A", "Opsi B", "Opsi C", "Opsi D"],
             kunci: currentSoal.kunci ?? 0,
+            kunciKompleks: currentSoal.kunciKompleks,
             pembahasan: currentSoal.pembahasan || ""
           });
         }
@@ -1118,43 +1349,67 @@ export default function MediaAjarView({
     };
 
     for (const line of lines) {
-      if (line.toUpperCase().includes("[ESSAY]") || line.toUpperCase().includes("[URAIAN]")) {
+      const upper = line.toUpperCase();
+      if (upper.includes("[ESSAY]") || upper.includes("[URAIAN]")) {
         flushCurrent();
         currentSoal = { tipe: "essay", pertanyaan: line.replace(/\[ESSAY\]|\[URAIAN\]/gi, "").trim() };
+      } else if (upper.includes("[BENAR_SALAH]") || upper.includes("[BENAR/SALAH]")) {
+        flushCurrent();
+        currentSoal = { tipe: "benar_salah", pertanyaan: line.replace(/\[BENAR_SALAH\]|\[BENAR\/SALAH\]/gi, "").trim() };
+      } else if (upper.includes("[ISIAN]")) {
+        flushCurrent();
+        currentSoal = { tipe: "isian_singkat", pertanyaan: line.replace(/\[ISIAN\]/gi, "").trim() };
+      } else if (upper.includes("[PG_KOMPLEKS]")) {
+        flushCurrent();
+        currentSoal = { tipe: "pilihan_ganda_kompleks", pertanyaan: line.replace(/\[PG_KOMPLEKS\]/gi, "").trim() };
       } else if (/^\d+[\.\)]\s*/.test(line)) {
         flushCurrent();
         currentSoal = {
           tipe: "pilihan_ganda",
           pertanyaan: line.replace(/^\d+[\.\)]\s*/, "").trim()
         };
-      } else if (/^[A-Da-d][\.\)]\s*/.test(line)) {
-        const optText = line.replace(/^[A-Da-d][\.\)]\s*/, "").trim();
+      } else if (/^[A-Ea-e][\.\)]\s*/.test(line)) {
+        const optText = line.replace(/^[A-Ea-e][\.\)]\s*/, "").trim();
         currentOptions.push(optText);
-      } else if (line.toUpperCase().startsWith("KUNCI:") || line.toUpperCase().startsWith("JAWABAN:")) {
-        const val = line.replace(/^(KUNCI|JAWABAN):\s*/i, "").trim().toUpperCase();
+      } else if (upper.startsWith("KUNCI:") || upper.startsWith("JAWABAN:")) {
+        const rawVal = line.replace(/^(KUNCI|JAWABAN):\s*/i, "").trim();
+        const val = rawVal.toUpperCase();
         if (currentSoal?.tipe === "essay") {
-          currentSoal.kunciEssay = val;
+          currentSoal.kunciEssay = rawVal;
+        } else if (currentSoal?.tipe === "benar_salah") {
+          currentSoal.kunciBenarSalah = val.includes("SALAH") ? "SALAH" : "BENAR";
+        } else if (currentSoal?.tipe === "isian_singkat") {
+          currentSoal.kunciIsian = rawVal
+            .split("|")
+            .map((v) => v.trim())
+            .filter(Boolean);
+        } else if (currentSoal?.tipe === "pilihan_ganda_kompleks") {
+          const mapKey: Record<string, number> = { A: 0, B: 1, C: 2, D: 3, E: 4 };
+          currentSoal.kunciKompleks = val
+            .split(/[,;\s]+/)
+            .map((c) => mapKey[c])
+            .filter((n) => typeof n === "number");
         } else {
-          const mapKey: Record<string, number> = { A: 0, B: 1, C: 2, D: 3 };
+          const mapKey: Record<string, number> = { A: 0, B: 1, C: 2, D: 3, E: 4 };
           currentSoal = { ...currentSoal, kunci: mapKey[val] ?? 0 };
         }
-      } else if (line.toUpperCase().startsWith("PEMBAHASAN:")) {
+      } else if (upper.startsWith("PEMBAHASAN:")) {
         const exp = line.replace(/^PEMBAHASAN:\s*/i, "").trim();
         currentSoal = { ...currentSoal, pembahasan: exp };
       } else if (currentSoal) {
-        currentSoal.pertanyaan += " " + line;
+        currentSoal.pertanyaan = (currentSoal.pertanyaan ? currentSoal.pertanyaan + " " : "") + line;
       }
     }
     flushCurrent();
 
     if (parsedItems.length > 0) {
       setLmsEditingSoalList([...lmsEditingSoalList, ...parsedItems]);
-      showToast(`✓ Berhasil mengimpor ${parsedItems.length} butir soal ke paket LMS!`);
+      showToast(`✓ Berhasil mengimpor ${parsedItems.length} butir soal ke paket CBT!`);
       setLmsActiveSoalTab("list");
       setLmsUploadText("");
       setLmsUploadedFileName("");
     } else {
-      alert("Format teks tidak terdeteksi. Gunakan format '1. Pertanyaan ... A. ... B. ... Kunci: A' atau [ESSAY] untuk soal essay.");
+      showToast("Format teks tidak terdeteksi. Gunakan format '1. Pertanyaan ... A. ... Kunci: A' atau tag [ESSAY] / [BENAR_SALAH] / [ISIAN].");
     }
   };
 
@@ -1304,42 +1559,79 @@ export default function MediaAjarView({
         }
       ];
     }
-  }, [waygroundSelectedPaket?.kelas]);
+  }, [waygroundSelectedPaket]);
 
-  // Wayground Timer Countdown Effect
-  useEffect(() => {
-    let timerInterval: any = null;
-    if (isWaygroundGameOpen && waygroundPhase === "game" && waygroundSelectedAns === null && waygroundTimer > 0) {
-      timerInterval = setInterval(() => {
-        setWaygroundTimer((prev) => {
-          if (prev <= 1) {
-            clearInterval(timerInterval);
-            setWaygroundSelectedAns(-1);
-            setWaygroundStreak(1);
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
+  const simulationSourceSoal = useMemo<LmsSoalItem[]>(() => {
+    if (waygroundSelectedPaket?.soalList && waygroundSelectedPaket.soalList.length > 0) {
+      return waygroundSelectedPaket.soalList;
     }
-    return () => {
-      if (timerInterval) clearInterval(timerInterval);
-    };
-  }, [isWaygroundGameOpen, waygroundPhase, waygroundSelectedAns, waygroundTimer]);
+    const k = waygroundSelectedPaket?.kelas || "7";
+    return getDefaultSoalForLms(k, waygroundSelectedPaket?.materi || "Materi PAI");
+  }, [waygroundSelectedPaket]);
 
-  // Wayground Button Actions
+  const simulationUnifiedQuestions = useMemo<UnifiedCbtQuestion[]>(() => {
+    return simulationSourceSoal.map((s, idx) => {
+      const mappedType: CbtUnifiedQuestionType = s.tipe === "essay" ? "esai" : s.tipe;
+      const opts = (s.pilihan || []).map((txt, oIdx) => ({
+        key: String.fromCharCode(65 + oIdx),
+        text: txt
+      }));
+      const pairs =
+        s.tipe === "menjodohkan" && s.pasanganJodoh
+          ? s.pasanganJodoh.map((p, _pIdx, all) => ({
+              id: p.id,
+              left: p.kiri,
+              rightPool: Array.from(new Set(all.map((x) => x.kanan).filter(Boolean)))
+            }))
+          : undefined;
+      return {
+        id: s.id,
+        order: idx + 1,
+        type: mappedType,
+        text: s.pertanyaan,
+        score: s.bobotNilai,
+        imageUrl: s.gambarUrl || null,
+        quranArabic: s.dalilArab || null,
+        quranTranslation: s.dalilTerjemahan || null,
+        options:
+          mappedType === "benar_salah"
+            ? [
+                { key: "BENAR", text: "Pernyataan Benar / Sesuai" },
+                { key: "SALAH", text: "Pernyataan Salah / Tidak Sesuai" }
+              ]
+            : opts,
+        matchingPairs: pairs,
+        explanation: s.pembahasan || null
+      };
+    });
+  }, [simulationSourceSoal]);
+
+  // Countdown effect for Unified CBT Simulation
+  useEffect(() => {
+    if (!isWaygroundGameOpen || waygroundPhase !== "game") return;
+    const timerInterval = window.setInterval(() => {
+      setSimSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timerInterval);
+  }, [isWaygroundGameOpen, waygroundPhase]);
+
+  // CBT Simulation Actions
   const handleStartLiveGame = (paket?: LmsPaket, customPin?: string) => {
     const targetPaket = paket || lmsList[0] || INITIAL_LMS[0];
     const generatedPin = customPin || `${Math.floor(100 + Math.random() * 900)} ${Math.floor(100 + Math.random() * 900)}`;
     setWaygroundSelectedPaket(targetPaket);
     setWaygroundGamePin(generatedPin);
     setWaygroundPhase("lobby");
-    setWaygroundQuestionIdx(0);
     setWaygroundScore(0);
-    setWaygroundStreak(1);
-    setWaygroundSelectedAns(null);
     setWaygroundCorrectCount(0);
-    setWaygroundTimer(20);
+    setSimCurrentIdx(0);
+    setSimAnswersMap({});
+    setSimFlaggedSet(new Set());
+    const count =
+      targetPaket.soalList && targetPaket.soalList.length > 0
+        ? targetPaket.soalList.length
+        : getDefaultSoalForLms(targetPaket.kelas, targetPaket.materi).length;
+    setSimSecondsLeft(Math.max(5, Math.ceil((count * 90) / 60)) * 60);
     setIsWaygroundGameOpen(true);
   };
 
@@ -1351,58 +1643,84 @@ export default function MediaAjarView({
   };
 
   const handleStartGameplay = () => {
+    setSimCurrentIdx(0);
+    setSimAnswersMap({});
+    setSimFlaggedSet(new Set());
+    const durasiMenit = Math.max(5, Math.ceil((simulationUnifiedQuestions.length * 90) / 60));
+    setSimSecondsLeft(durasiMenit * 60);
     setWaygroundPhase("game");
-    setWaygroundQuestionIdx(0);
-    setWaygroundSelectedAns(null);
-    setWaygroundTimer(20);
   };
 
-  const handleSelectWaygroundAnswer = (idx: number) => {
-    if (waygroundSelectedAns !== null) return;
-    setWaygroundSelectedAns(idx);
-    const currQ = waygroundQuestions[waygroundQuestionIdx];
-    if (idx === currQ.key) {
-      const addedScore = 800 + (waygroundTimer * 15) + (waygroundStreak * 200);
-      setWaygroundScore((prev) => prev + addedScore);
-      setWaygroundStreak((prev) => prev + 1);
-      setWaygroundCorrectCount((prev) => prev + 1);
-    } else {
-      setWaygroundStreak(1);
-    }
-  };
+  const handleFinishCbtSimulation = () => {
+    let correct = 0;
+    let gradable = 0;
+    simulationSourceSoal.forEach((s) => {
+      const ans = simAnswersMap[s.id];
+      if (s.tipe === "pilihan_ganda") {
+        gradable++;
+        const expectedLetter = String.fromCharCode(65 + (typeof s.kunci === "number" ? s.kunci : 0));
+        if (ans?.value === expectedLetter) correct++;
+      } else if (s.tipe === "pilihan_ganda_kompleks") {
+        gradable++;
+        const expectedKeys = (s.kunciKompleks || []).map((k) => String.fromCharCode(65 + k)).sort();
+        const pickedKeys = Array.isArray(ans?.values) ? [...ans.values].sort() : [];
+        if (expectedKeys.length > 0 && JSON.stringify(expectedKeys) === JSON.stringify(pickedKeys)) {
+          correct++;
+        }
+      } else if (s.tipe === "benar_salah") {
+        gradable++;
+        if (ans?.value && ans.value === (s.kunciBenarSalah || "BENAR")) correct++;
+      } else if (s.tipe === "menjodohkan") {
+        gradable++;
+        const pairs = s.pasanganJodoh || [];
+        if (
+          pairs.length > 0 &&
+          pairs.every((p) => String(ans?.pairs?.[p.id] || "").trim() === p.kanan.trim())
+        ) {
+          correct++;
+        }
+      } else if (s.tipe === "isian_singkat") {
+        gradable++;
+        const userTxt = String(ans?.text || "").trim().toLowerCase();
+        const keys = (Array.isArray(s.kunciIsian)
+          ? s.kunciIsian
+          : String(s.kunciIsian || "").split("|")
+        )
+          .map((k) => k.trim().toLowerCase())
+          .filter(Boolean);
+        if (userTxt && keys.includes(userTxt)) correct++;
+      }
+    });
 
-  const handleNextWaygroundQuestion = () => {
-    if (waygroundQuestionIdx + 1 < waygroundQuestions.length) {
-      setWaygroundQuestionIdx((prev) => prev + 1);
-      setWaygroundSelectedAns(null);
-      setWaygroundTimer(20);
-    } else {
-      setWaygroundPhase("podium");
-    }
+    const denominator = Math.max(1, gradable);
+    const pct = Math.round((correct / denominator) * 100);
+    setWaygroundCorrectCount(correct);
+    setSimGradableCount(gradable);
+    setWaygroundScore(pct * 45);
+    setWaygroundPhase("podium");
   };
 
   const getLmsQuestionsSnapshot = (paket: LmsPaket): SharedMediaSoalItem[] => {
-    if (paket.soalList && paket.soalList.length > 0) {
-      return paket.soalList.map((s) => ({
-        id: s.id,
-        tipe: s.tipe,
-        pertanyaan: s.pertanyaan,
-        pilihan: s.pilihan,
-        kunci: s.kunci,
-        kunciEssay: s.kunciEssay,
-        pembahasan: s.pembahasan,
-        bobotNilai: s.bobotNilai
-      }));
-    }
-    return getDefaultSoalForLms(paket.kelas, paket.materi).map((s) => ({
+    const source =
+      paket.soalList && paket.soalList.length > 0
+        ? paket.soalList
+        : getDefaultSoalForLms(paket.kelas, paket.materi);
+    return source.map((s) => ({
       id: s.id,
       tipe: s.tipe,
       pertanyaan: s.pertanyaan,
       pilihan: s.pilihan,
       kunci: s.kunci,
+      kunciKompleks: s.kunciKompleks,
+      kunciBenarSalah: s.kunciBenarSalah,
+      pasanganJodoh: s.pasanganJodoh,
+      kunciIsian: s.kunciIsian,
       kunciEssay: s.kunciEssay,
       pembahasan: s.pembahasan,
-      bobotNilai: s.bobotNilai
+      bobotNilai: s.bobotNilai,
+      gambarUrl: s.gambarUrl,
+      dalilArab: s.dalilArab,
+      dalilTerjemahan: s.dalilTerjemahan
     }));
   };
 
@@ -1716,476 +2034,778 @@ export default function MediaAjarView({
         </div>
       )}
 
-      {/* 1. TOP HEADER BANNER (Contoh Gambar yang Diunggah Pengguna) */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-emerald-900 via-teal-900 to-slate-950 p-1 shadow-xl border border-emerald-500/30">
-        <div className="relative overflow-hidden rounded-2.5xl bg-slate-900/40">
-          <img
-            src="/assets/aistudio/image_1a19bb72.png"
-            alt="Media Ajar PAI (Pendidikan Agama Islam) Kelas 7, 8, & 9 SMP"
-            className="w-full h-auto max-h-[380px] object-cover object-center rounded-2.5xl shadow-md"
-          />
-        </div>
-      </div>
-
-      {/* 2. SUB-HEADER & ACTION CONTROLS (+ UPLOAD, ✨ GENERATE AI, & KELAS FILTER) */}
-      <div className="p-4 sm:p-5 rounded-3xl bg-white border border-slate-200/90 shadow-2xs flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
-        {/* Left: Title & School Identity */}
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
-            <span className="text-[11px] font-black uppercase tracking-wider text-emerald-800">
-              {namaSekolah} • Kurikulum Merdeka PAI
-            </span>
-          </div>
-          <h2 className="text-xl sm:text-2xl font-black text-slate-900 leading-tight">
-            Media Ajar PAI SMP (Kelas 7, 8, & 9)
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Pusat terpadu Video Pembelajaran Interaktif, Game Edukasi Islami, dan CBT (Computer Based Test).
-          </p>
-        </div>
-
-        {/* Center/Right: Action Buttons & Kelas Filter */}
-        <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
-          {/* Tombol Input Upload Baru */}
-          <button
-            onClick={() => handleOpenUploadModal(activeCategory === "overview" ? "video" : activeCategory)}
-            className="px-4 py-2 bg-gradient-to-r from-blue-700 to-indigo-800 hover:from-blue-600 hover:to-indigo-700 text-white font-black text-xs rounded-xl shadow-xs flex items-center gap-1.5 transition cursor-pointer"
-          >
-            <Plus className="w-4 h-4 stroke-[3]" />
-            <Upload className="w-3.5 h-3.5" />
-            <span>Upload / Tambah Media</span>
-          </button>
-
-          {/* Tombol Generate AI Media Ajar (Sesuai Kelas) */}
-          <button
-            onClick={() => {
-              setAiKelas(selectedKelas === "SEMUA" ? "7" : selectedKelas);
-              setIsAiModalOpen(true);
-            }}
-            className="px-4 py-2 bg-gradient-to-r from-amber-400 via-yellow-500 to-amber-500 hover:from-amber-300 hover:to-yellow-400 text-slate-950 font-black text-xs rounded-xl shadow-md border border-amber-300 flex items-center gap-1.5 transition cursor-pointer transform hover:scale-[1.02]"
-          >
-            <Sparkles className="w-4 h-4 text-slate-950 animate-pulse" />
-            <span>✨ Generate AI (Kelas {selectedKelas === "SEMUA" ? "7, 8, 9" : selectedKelas})</span>
-          </button>
-
-          {/* Tombol Monitor Media Dishare ke Dashboard Siswa */}
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedMonitorMediaId(sharedToSiswaList[0]?.id || "");
-              setIsMonitorSharedModalOpen(true);
-            }}
-            className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-600 text-white font-black text-xs rounded-xl shadow-sm flex items-center gap-1.5 transition cursor-pointer"
-          >
-            <Share2 className="w-3.5 h-3.5 text-amber-300" />
-            <span>Dishare ke Siswa ({sharedToSiswaList.length})</span>
-            {sharedSubmissions.length > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
-                {sharedSubmissions.length}
-              </span>
-            )}
-          </button>
-
-          {/* Filter Kelas */}
-          <div className="flex items-center gap-1 p-1 rounded-2xl bg-slate-100 border border-slate-200/80 overflow-x-auto">
-            {(["SEMUA", "7", "8", "9"] as KelasFilter[]).map((k) => (
-              <button
-                key={k}
-                onClick={() => setSelectedKelas(k)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                  selectedKelas === k
-                    ? "bg-emerald-700 text-white shadow-xs font-extrabold"
-                    : "text-slate-600 hover:text-slate-950 hover:bg-slate-200/70"
-                }`}
-              >
-                {k === "SEMUA" ? "Semua" : `Kls ${k}`}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* 3. 3 MAIN CATEGORY SHOWCASE CARDS (VIDEO, GAME, LMS) */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        {/* Card 1: Video Pembelajaran (Sky Blue / Cyan) */}
-        <div
-          onClick={() => setActiveCategory("video")}
-          className={`p-5 rounded-3xl border transition-all duration-200 cursor-pointer flex flex-col justify-between group relative overflow-hidden ${
-            activeCategory === "video"
-              ? "bg-sky-50/90 border-sky-400 shadow-md ring-2 ring-sky-400/50"
-              : "bg-white border-sky-200/80 hover:border-sky-400 hover:shadow-md"
-          }`}
-        >
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="w-11 h-11 rounded-2xl bg-sky-500 text-white flex items-center justify-center shadow-md shadow-sky-500/25 group-hover:scale-105 transition transform">
-                <VideoIcon className="w-6 h-6 stroke-[2.5]" />
-              </div>
-              <span className="text-[10px] font-black uppercase tracking-wider text-sky-700 bg-sky-100 px-2 py-0.5 rounded-md">
-                Studio
-              </span>
-            </div>
-
-            <div>
-              <h3 className="text-base font-black text-slate-900 group-hover:text-sky-700 transition">
-                VIDEO PEMBELAJARAN
-              </h3>
-              <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                Media video interaktif materi PAI dengan pemutar in-app, naskah dalil, dan kontrol play/stop.
-              </p>
-            </div>
-
-            <div className="pt-1 flex flex-wrap gap-1 text-[9px] font-bold text-sky-800">
-              <span className="bg-sky-100/70 px-2 py-0.5 rounded">🎬 Play & Stop</span>
-              <span className="bg-sky-100/70 px-2 py-0.5 rounded">📖 Dalil & Naskah</span>
-            </div>
-          </div>
-
-          <div className="pt-4 border-t border-sky-100 mt-4 flex items-center justify-between">
-            <span className="text-xs font-bold text-sky-800">Buka Video ({filteredVideos.length})</span>
-            <div className="w-7 h-7 rounded-full bg-sky-100 group-hover:bg-sky-600 group-hover:text-white text-sky-700 flex items-center justify-center transition">
-              <ArrowRight className="w-3.5 h-3.5" />
-            </div>
-          </div>
-        </div>
-
-        {/* Card 2: PAI SMART GAME GENERATOR */}
-        <div
-          onClick={() => setActiveCategory("game")}
-          className={`p-5 rounded-3xl border transition-all duration-200 cursor-pointer flex flex-col justify-between group relative overflow-hidden ${
-            activeCategory === "game"
-              ? "bg-sky-50/90 border-[#0284C7] shadow-md ring-2 ring-[#0284C7]/40"
-              : "bg-white border-sky-200/80 hover:border-[#0284C7] hover:shadow-md"
-          }`}
-        >
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#0B1B3B] to-[#0284C7] text-amber-300 flex items-center justify-center shadow-md shadow-sky-900/20 group-hover:scale-105 transition transform">
-                <Gamepad2 className="w-6 h-6 stroke-[2.5]" />
-              </div>
-              <span className="text-[10px] font-black uppercase tracking-wider text-amber-900 bg-amber-100 px-2 py-0.5 rounded-md">
-                6 Game AI
-              </span>
-            </div>
-
-            <div>
-              <h3 className="text-base font-black text-[#0B1B3B] group-hover:text-[#0284C7] transition">
-                PAI SMART GAME GENERATOR
-              </h3>
-              <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                Buat 6 game PAI otomatis dengan Gemini AI: Quiz Challenge, TTS, Memory Card, Drag & Drop, Islamic Adventure, dan Wheel of Islam.
-              </p>
-            </div>
-
-            <div className="pt-1 flex flex-wrap gap-1 text-[9px] font-bold text-[#0F2752]">
-              <span className="bg-sky-100/80 px-2 py-0.5 rounded">AI Gemini Generator</span>
-              <span className="bg-amber-100/80 px-2 py-0.5 rounded text-amber-900">6 Mode Interaktif</span>
-            </div>
-          </div>
-
-          <div className="pt-4 border-t border-sky-100 mt-4 flex items-center justify-between">
-            <span className="text-xs font-bold text-[#0B1B3B]">Buka Game Generator</span>
-            <div className="w-7 h-7 rounded-full bg-sky-100 group-hover:bg-[#0B1B3B] group-hover:text-amber-300 text-[#0B1B3B] flex items-center justify-center transition">
-              <ArrowRight className="w-3.5 h-3.5" />
-            </div>
-          </div>
-        </div>
-
-        {/* Card 3: CBT (Computer Based Test) PAI */}
-        <div
-          onClick={() => setActiveCategory("lms")}
-          className={`p-5 rounded-3xl border transition-all duration-200 cursor-pointer flex flex-col justify-between group relative overflow-hidden ${
-            activeCategory === "lms"
-              ? "bg-purple-50/90 border-[#8854c0] shadow-md ring-2 ring-[#8854c0]/50"
-              : "bg-white border-purple-200/80 hover:border-[#8854c0] hover:shadow-md"
-          }`}
-        >
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#5a2ea6] to-[#46178f] text-white flex items-center justify-center shadow-md shadow-purple-600/25 group-hover:scale-105 transition transform">
-                <GraduationCap className="w-6 h-6 stroke-[2.5]" />
-              </div>
-              <span className="text-[10px] font-black uppercase tracking-wider text-purple-900 bg-purple-100 px-2 py-0.5 rounded-md">
-                Ujian CBT
-              </span>
-            </div>
-
-            <div>
-              <h3 className="text-base font-black text-slate-900 group-hover:text-[#46178f] transition">
-                CBT PAI (COMPUTER BASED TEST)
-              </h3>
-              <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                Sistem Ujian Berbasis Komputer (CBT), Token ruang ujian, bank soal Pilihan Ganda & Essay, serta rekap nilai otomatis.
-              </p>
-            </div>
-
-            <div className="pt-1 flex flex-wrap gap-1 text-[9px] font-bold text-purple-900">
-              <span className="bg-purple-100/80 px-2 py-0.5 rounded">🖥️ Token Ruang CBT</span>
-              <span className="bg-purple-100/80 px-2 py-0.5 rounded">📝 PG & Essay Otomatis</span>
-            </div>
-          </div>
-
-          <div className="pt-4 border-t border-purple-100 mt-4 flex items-center justify-between">
-            <span className="text-xs font-bold text-purple-900">Buka Ujian CBT ({filteredLms.length})</span>
-            <div className="w-7 h-7 rounded-full bg-purple-100 group-hover:bg-[#46178f] group-hover:text-white text-purple-800 flex items-center justify-center transition">
-              <ArrowRight className="w-3.5 h-3.5" />
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* 4. ACTIVE SECTION DISPLAY */}
-
       {/* ========================================================= */}
-      {/* SECTION 1: VIDEO PEMBELAJARAN (IN-APP PLAY & STOP PLAYER) */}
+      {/* LAYAR 0: MENU UTAMA / HUB PORTAL MEDIA AJAR (OVERVIEW)    */}
       {/* ========================================================= */}
-      {(activeCategory === "video" || activeCategory === "overview") && (
-        <div className="p-6 rounded-3xl bg-white border border-slate-200/90 shadow-sm space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-sky-500 text-white flex items-center justify-center shadow-sm">
-                <VideoIcon className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-lg font-black text-slate-900">
-                  Video Pembelajaran Interaktif (Play & Stop)
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Putar materi multimedia langsung di dalam aplikasi untuk siswa Kelas 7, 8, dan 9 SMP.
+      {activeCategory === "overview" && (
+        <div className="space-y-6 animate-fadeIn">
+          {/* Clean Hub Hero Split */}
+          <div className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-7 shadow-xs grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            <div className="lg:col-span-7 flex flex-col justify-between space-y-5">
+              <div className="space-y-2.5">
+                <div className="text-xs font-medium text-slate-500 flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-emerald-800">{namaSekolah}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Kurikulum Merdeka PAI</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Kelas VII, VIII &amp; IX</span>
+                </div>
+                <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight leading-tight text-balance">
+                  Pusat Media Ajar Digital PAI
+                </h1>
+                <p className="text-sm text-slate-600 leading-relaxed max-w-xl">
+                  Pilih salah satu ruang kerja khusus di bawah untuk membuka tampilan penuh Video Pembelajaran, Studio Game Edukasi AI, atau Ruang Ujian CBT secara terpisah dan terfokus.
                 </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleOpenUploadModal("video")}
+                  className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded-xl flex items-center gap-2 transition cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Upload / Tambah Media</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiKelas(selectedKelas === "SEMUA" ? "7" : selectedKelas);
+                    setAiMediaType("semua");
+                    setIsAiModalOpen(true);
+                  }}
+                  className="px-4 py-2.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs rounded-xl flex items-center gap-2 transition cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>Generate Media AI</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openMonitorForType("ALL")}
+                  className="px-4 py-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 font-semibold text-xs rounded-xl flex items-center gap-2 transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+                >
+                  <Share2 className="w-4 h-4 text-emerald-700" />
+                  <span>Dibagikan ke Siswa ({sharedToSiswaList.length})</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="lg:col-span-5 rounded-2xl overflow-hidden border border-slate-200 bg-slate-900 min-h-[190px] flex items-center justify-center">
+              <img
+                src="/assets/aistudio/image_1a19bb72.png"
+                alt="Media Ajar PAI (Pendidikan Agama Islam) Kelas 7, 8, & 9 SMP"
+                referrerPolicy="no-referrer"
+                className="w-full h-full max-h-[240px] object-cover object-center"
+              />
+            </div>
+          </div>
+
+          {/* 3 Dedicated Portal Launch Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            {/* Portal 1: Video Pembelajaran */}
+            <div
+              onClick={() => handleSwitchCategory("video")}
+              className="p-6 rounded-3xl bg-white border border-slate-200 hover:border-sky-400 hover:shadow-md transition-all duration-200 cursor-pointer flex flex-col justify-between group"
+            >
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="w-12 h-12 rounded-2xl bg-sky-600 text-white flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+                    <VideoIcon className="w-6 h-6" />
+                  </div>
+                  <div className="text-right text-xs text-slate-500 font-medium tabular-nums">
+                    <span className="block font-bold text-slate-900">{videos.length} Video</span>
+                    <span>{sharedVideos.length} dibagikan</span>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium text-sky-700">
+                    Ruang Khusus Multimedia
+                  </div>
+                  <h2 className="font-display text-lg font-bold text-slate-900 group-hover:text-sky-700 transition-colors">
+                    Video Pembelajaran
+                  </h2>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Layar khusus pemutar video in-app, daftar putar per kelas, naskah &amp; dalil naqli, unggah MP4 lokal atau YouTube, serta catatan siswa.
+                  </p>
+                </div>
+
+                <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-1 pt-1">
+                  <span>Play &amp; Stop</span>
+                  <span aria-hidden="true">·</span>
+                  <span>MP4 &amp; YouTube</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Naskah Dalil</span>
+                </div>
+              </div>
+
+              <div className="pt-4 mt-5 border-t border-slate-100 flex items-center justify-between">
+                <span className="text-xs font-bold text-sky-700">Buka Layar Video</span>
+                <span className="w-8 h-8 rounded-full bg-sky-50 group-hover:bg-sky-600 group-hover:text-white text-sky-700 flex items-center justify-center transition-colors">
+                  <ArrowRight className="w-4 h-4" />
+                </span>
+              </div>
+            </div>
+
+            {/* Portal 2: Game Edukasi PAI */}
+            <div
+              onClick={() => handleSwitchCategory("game")}
+              className="p-6 rounded-3xl bg-white border border-slate-200 hover:border-[#0284C7] hover:shadow-md transition-all duration-200 cursor-pointer flex flex-col justify-between group"
+            >
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="w-12 h-12 rounded-2xl bg-[#0B1B3B] text-amber-300 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+                    <Gamepad2 className="w-6 h-6" />
+                  </div>
+                  <div className="text-right text-xs text-slate-500 font-medium tabular-nums">
+                    <span className="block font-bold text-slate-900">{paiGamesCount} Game Tersimpan</span>
+                    <span>6 Mode · {sharedGameItems.length} dishare</span>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium text-emerald-700">
+                    Ruang Khusus Gamifikasi AI
+                  </div>
+                  <h2 className="font-display text-lg font-bold text-slate-900 group-hover:text-[#0284C7] transition-colors">
+                    PAI Smart Game Studio
+                  </h2>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Layar khusus pembuatan dan pengelolaan 6 mode game interaktif: Quiz Challenge, TTS, Memory Card, Drag &amp; Drop, Adventure, dan Wheel of Islam.
+                  </p>
+                </div>
+
+                <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-1 pt-1">
+                  <span>6 Mode Game</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Gemini AI</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Peringkat Siswa</span>
+                </div>
+              </div>
+
+              <div className="pt-4 mt-5 border-t border-slate-100 flex items-center justify-between">
+                <span className="text-xs font-bold text-[#0B1B3B]">Buka Layar Game</span>
+                <span className="w-8 h-8 rounded-full bg-slate-100 group-hover:bg-[#0B1B3B] group-hover:text-amber-300 text-[#0B1B3B] flex items-center justify-center transition-colors">
+                  <ArrowRight className="w-4 h-4" />
+                </span>
+              </div>
+            </div>
+
+            {/* Portal 3: Ujian CBT PAI */}
+            <div
+              onClick={() => handleSwitchCategory("lms")}
+              className="p-6 rounded-3xl bg-white border border-slate-200 hover:border-[#8854c0] hover:shadow-md transition-all duration-200 cursor-pointer flex flex-col justify-between group"
+            >
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="w-12 h-12 rounded-2xl bg-[#46178f] text-white flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+                    <GraduationCap className="w-6 h-6" />
+                  </div>
+                  <div className="text-right text-xs text-slate-500 font-medium tabular-nums">
+                    <span className="block font-bold text-slate-900">{lmsList.length} Paket CBT</span>
+                    <span>{sharedCbtItems.length} aktif di siswa</span>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium text-[#46178f]">
+                    Ruang Khusus Evaluasi Digital
+                  </div>
+                  <h2 className="font-display text-lg font-bold text-slate-900 group-hover:text-[#46178f] transition-colors">
+                    Ruang Ujian CBT PAI
+                  </h2>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Layar khusus ujian berbasis komputer: Token Ruang CBT, bank soal Pilihan Ganda &amp; Essay, simulasi live, penugasan berbatas waktu, &amp; hasil siswa.
+                  </p>
+                </div>
+
+                <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-1 pt-1">
+                  <span>Token Ruang</span>
+                  <span aria-hidden="true">·</span>
+                  <span>PG &amp; Essay</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Skor Otomatis</span>
+                </div>
+              </div>
+
+              <div className="pt-4 mt-5 border-t border-slate-100 flex items-center justify-between">
+                <span className="text-xs font-bold text-[#46178f]">Buka Layar CBT</span>
+                <span className="w-8 h-8 rounded-full bg-purple-50 group-hover:bg-[#46178f] group-hover:text-white text-[#46178f] flex items-center justify-center transition-colors">
+                  <ArrowRight className="w-4 h-4" />
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Ringkasan Singkat Aktivitas Terbagikan ke Siswa (Opsional jika ada) */}
+          {sharedToSiswaList.length > 0 && (
+            <div className="p-5 rounded-3xl bg-white border border-slate-200 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                <div>
+                  <h3 className="font-display text-sm font-bold text-slate-900">
+                    Ringkasan Media Aktif di Dashboard Siswa
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Klik salah satu item untuk memantau pengerjaan siswa atau masuk ke layar medianya.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openMonitorForType("ALL")}
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-auto"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Pantau Semua ({sharedToSiswaList.length})</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {sharedToSiswaList.slice(0, 3).map((item) => {
+                  const subCount = sharedSubmissions.filter((s) => s.sharedMediaId === item.id).length;
+                  const typeLabel =
+                    item.type === "video" ? "Video Pembelajaran" : item.type === "game" ? "Game Edukasi" : "Ujian CBT";
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => {
+                        setSelectedMonitorMediaId(item.id);
+                        setMonitorFilterType(item.type);
+                        setIsMonitorSharedModalOpen(true);
+                      }}
+                      className="p-3.5 rounded-2xl bg-slate-50 hover:bg-slate-100/80 border border-slate-200/80 cursor-pointer transition space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                        <span className="font-semibold text-slate-700">{typeLabel}</span>
+                        <span className="tabular-nums font-medium text-emerald-700">{subCount} siswa</span>
+                      </div>
+                      <h4 className="text-xs font-bold text-slate-900 line-clamp-1">{item.judul}</h4>
+                      <div className="text-[11px] text-slate-500 flex items-center gap-1.5 truncate">
+                        <span>
+                          {item.rombelTarget && item.rombelTarget !== "SEMUA"
+                            ? `Kelas ${item.rombelTarget}`
+                            : item.kelasTarget === "SEMUA"
+                            ? "Semua Kelas"
+                            : `Kelas ${item.kelasTarget} SMP`}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{item.materi}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* TOP BAR LAYAR KHUSUS (TAMPIL SAAT MASUK VIDEO / GAME / CBT) */}
+      {/* ========================================================= */}
+      {activeCategory !== "overview" && (
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white border border-slate-200 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3 animate-fadeIn">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => handleSwitchCategory("overview")}
+              className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Menu Media Ajar</span>
+            </button>
+
+            <div className="h-6 w-px bg-slate-200 hidden sm:block shrink-0" />
+
+            <div className="min-w-0">
+              <h1 className="font-display text-base sm:text-lg font-bold text-slate-900 truncate">
+                {activeCategory === "video"
+                  ? "Layar Khusus Video Pembelajaran PAI"
+                  : activeCategory === "game"
+                  ? "Layar Khusus PAI Smart Game Studio"
+                  : "Layar Khusus Ujian CBT PAI"}
+              </h1>
+              <div className="text-xs text-slate-500 truncate flex items-center gap-2">
+                <span>{namaSekolah}</span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {activeCategory === "video"
+                    ? `${filteredVideos.length} Video Tersedia`
+                    : activeCategory === "game"
+                    ? "6 Mode Game Interaktif AI & Offline"
+                    : `${filteredLms.length} Paket Ujian CBT`}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Dedicated Mode Switcher (1-click jump between the 3 screens) */}
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200/80 overflow-x-auto self-start lg:self-auto shrink-0">
+            <button
+              type="button"
+              onClick={() => handleSwitchCategory("video")}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                activeCategory === "video"
+                  ? "bg-sky-600 text-white shadow-xs"
+                  : "text-slate-600 hover:text-slate-900 hover:bg-white/70"
+              }`}
+            >
+              <VideoIcon className="w-3.5 h-3.5" />
+              <span>Video</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchCategory("game")}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                activeCategory === "game"
+                  ? "bg-[#0B1B3B] text-amber-300 shadow-xs"
+                  : "text-slate-600 hover:text-slate-900 hover:bg-white/70"
+              }`}
+            >
+              <Gamepad2 className="w-3.5 h-3.5" />
+              <span>Game Edukasi</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchCategory("lms")}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                activeCategory === "lms"
+                  ? "bg-[#46178f] text-white shadow-xs"
+                  : "text-slate-600 hover:text-slate-900 hover:bg-white/70"
+              }`}
+            >
+              <GraduationCap className="w-3.5 h-3.5" />
+              <span>Ujian CBT</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* LAYAR 1: KHUSUS VIDEO PEMBELAJARAN (HANYA KONTEKS VIDEO)  */}
+      {/* ========================================================= */}
+      {activeCategory === "video" && (
+        <div className="space-y-5 animate-fadeIn">
+          {/* Video Control & Filter Strip */}
+          <div className="p-4 sm:p-5 rounded-2xl bg-white border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200/80">
+                {(["SEMUA", "7", "8", "9"] as KelasFilter[]).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setSelectedKelas(k)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      selectedKelas === k
+                        ? "bg-sky-600 text-white shadow-xs"
+                        : "text-slate-600 hover:text-slate-900 hover:bg-white/70"
+                    }`}
+                  >
+                    {k === "SEMUA" ? "Semua Kelas" : `Kelas ${k}`}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative min-w-[220px]">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  placeholder="Cari judul atau materi video..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full pl-8 pr-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium focus:outline-sky-600 focus:bg-white"
+                />
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <button
+                type="button"
                 onClick={() => handleOpenUploadModal("video")}
-                className="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+                className="px-3.5 py-2 bg-sky-600 hover:bg-sky-500 text-white font-semibold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Tambah Video Baru</span>
+                <span>Tambah / Upload Video</span>
               </button>
 
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  placeholder="Cari video materi..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-8 pr-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium focus:outline-sky-500 focus:bg-white"
-                />
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setAiKelas(selectedKelas === "SEMUA" ? "7" : selectedKelas);
+                  setAiMediaType("video");
+                  setIsAiModalOpen(true);
+                }}
+                className="px-3.5 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Buat Naskah Video AI</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openMonitorForType("video")}
+                className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 font-semibold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+              >
+                <Share2 className="w-3.5 h-3.5 text-emerald-700" />
+                <span>Video di Siswa ({sharedVideos.length})</span>
+              </button>
             </div>
           </div>
 
-          {/* Main Video Player Container */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Left: Active Player Card */}
-            <div className="lg:col-span-2 space-y-4">
-              <PaiVideoPlayer
-                videoKey={activeVideo.id}
-                judul={activeVideo.judul}
-                kelas={activeVideo.kelas}
-                materi={activeVideo.materi}
-                durasi={activeVideo.durasi}
-                dalil={activeVideo.dalil}
-                terjemahan={activeVideo.terjemahan}
-                naskah={activeVideo.naskah}
-                videoUrl={activeVideo.videoUrl}
-                autoPlay={videoAutoPlay}
-                onEdit={() => handleEditVideo(activeVideo)}
-                onDelete={() => handleDeleteVideo(activeVideo.id, activeVideo.judul)}
-                onShare={() => handleOpenShareVideo(activeVideo)}
-                onOpenModalViewer={() =>
-                  setVideoViewerModalData({
-                    title: activeVideo.judul,
-                    fileName: activeVideo.judul,
-                    videoUrl: isPlaceholderVideoUrl(activeVideo.videoUrl)
-                      ? getDefaultPaiYoutubeUrl(activeVideo.kelas, `${activeVideo.judul} ${activeVideo.materi}`)
-                      : activeVideo.videoUrl,
-                    audioDuration: activeVideo.durasi,
-                    className: `Kelas ${activeVideo.kelas} SMP`,
-                    textContent: activeVideo.naskah
-                  })
-                }
-              />
+          {/* Two-Zone Video Workspace */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Left Stage (~67%): Video Player + Naskah & Dalil */}
+            <div className="lg:col-span-8 space-y-4">
+              <div className="p-4 sm:p-5 rounded-3xl bg-white border border-slate-200 space-y-4">
+                <PaiVideoPlayer
+                  videoKey={activeVideo.id}
+                  judul={activeVideo.judul}
+                  kelas={activeVideo.kelas}
+                  materi={activeVideo.materi}
+                  durasi={activeVideo.durasi}
+                  dalil={activeVideo.dalil}
+                  terjemahan={activeVideo.terjemahan}
+                  naskah={activeVideo.naskah}
+                  videoUrl={activeVideo.videoUrl}
+                  autoPlay={videoAutoPlay}
+                  onEdit={() => handleEditVideo(activeVideo)}
+                  onDelete={() => handleDeleteVideo(activeVideo.id, activeVideo.judul)}
+                  onShare={() => handleOpenShareVideo(activeVideo)}
+                  onOpenModalViewer={() =>
+                    setVideoViewerModalData({
+                      title: activeVideo.judul,
+                      fileName: activeVideo.judul,
+                      videoUrl: isPlaceholderVideoUrl(activeVideo.videoUrl)
+                        ? getDefaultPaiYoutubeUrl(activeVideo.kelas, `${activeVideo.judul} ${activeVideo.materi}`)
+                        : activeVideo.videoUrl,
+                      audioDuration: activeVideo.durasi,
+                      className: `Kelas ${activeVideo.kelas} SMP`,
+                      textContent: activeVideo.naskah
+                    })
+                  }
+                />
 
-              {/* Video Script & Dalil Accordion */}
-              <div className="p-4 rounded-2xl bg-sky-50/70 border border-sky-200/80 space-y-2">
-                <div className="flex items-center justify-between">
-                  <h5 className="text-xs font-black uppercase text-sky-900 flex items-center gap-1.5">
-                    <BookOpen className="w-3.5 h-3.5 text-sky-600" />
-                    <span>Naskah & Dalil Naqli Materi</span>
-                  </h5>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-bold text-sky-700">{activeVideo.dalil}</span>
-                    <button
-                      onClick={() => handleEditVideo(activeVideo)}
-                      className="text-[11px] text-sky-800 font-bold hover:underline flex items-center gap-1"
-                    >
-                      <Edit3 className="w-3 h-3" />
-                      <span>Edit Naskah</span>
-                    </button>
+                {/* Naskah & Dalil Materi Aktif */}
+                <div className="p-4 sm:p-5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <BookOpen className="w-4 h-4 text-sky-700" />
+                      <h2 className="font-display text-sm font-bold text-slate-900">
+                        Naskah &amp; Dalil Naqli Materi
+                      </h2>
+                    </div>
+                    <div className="flex items-center gap-3 text-xs">
+                      <span className="font-semibold text-sky-800">{activeVideo.dalil}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleEditVideo(activeVideo)}
+                        className="text-sky-700 font-semibold hover:underline flex items-center gap-1 cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Edit Naskah</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenShareVideo(activeVideo)}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>Share ke Siswa</span>
+                      </button>
+                    </div>
                   </div>
+
+                  <p className="text-xs text-slate-700 leading-relaxed font-serif italic bg-white p-3 rounded-xl border border-slate-200/80">
+                    "{activeVideo.terjemahan}"
+                  </p>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    {activeVideo.naskah}
+                  </p>
                 </div>
-                <p className="text-xs text-slate-700 leading-relaxed font-serif italic bg-white p-2.5 rounded-xl border border-sky-100">
-                  "{activeVideo.terjemahan}"
-                </p>
-                <p className="text-xs text-slate-600 leading-relaxed pt-1">
-                  {activeVideo.naskah}
-                </p>
               </div>
             </div>
 
-            {/* Right: Video Playlist for Selected Class */}
-            <div className="space-y-3">
-              <h4 className="text-xs font-black uppercase text-slate-700 tracking-wider flex items-center justify-between">
-                <span>Daftar Video Pembelajaran</span>
-                <span className="text-sky-600 font-bold">{filteredVideos.length} Video</span>
-              </h4>
-
-              <div className="space-y-2 max-h-[460px] overflow-y-auto pr-1">
-                {filteredVideos.map((item) => (
-                  <div
-                    key={item.id}
-                    className={`p-3 rounded-2xl border transition flex items-center justify-between gap-3 ${
-                      activeVideo.id === item.id
-                        ? "bg-sky-50 border-sky-400 shadow-xs"
-                        : "bg-white border-slate-200 hover:border-sky-300 hover:bg-slate-50"
-                    }`}
-                  >
-                    <div
-                      onClick={() => {
-                        setActiveVideo(item);
-                        setVideoAutoPlay(true);
-                      }}
-                      className="flex items-center gap-3 min-w-0 flex-1 cursor-pointer"
-                    >
-                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold text-xs shrink-0 shadow-xs ${
-                        activeVideo.id === item.id
-                          ? "bg-gradient-to-br from-emerald-500 to-teal-600 text-white"
-                          : "bg-gradient-to-br from-sky-500 to-blue-600 text-white"
-                      }`}>
-                        <Play className="w-4 h-4 fill-white ml-0.5" />
-                      </div>
-
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 text-[9px] font-bold text-slate-500 flex-wrap">
-                          <span className="text-sky-700 font-extrabold">Kelas {item.kelas} SMP</span>
-                          <span>•</span>
-                          <span>{item.durasi}</span>
-                          {isIndexedDbVideoUrl(item.videoUrl) ? (
-                            <span className="bg-amber-100 text-amber-900 px-1.5 rounded text-[8px] font-black">
-                              MP4 Lokal
-                            </span>
-                          ) : (
-                            <span className="bg-rose-100 text-rose-800 px-1.5 rounded text-[8px] font-black">
-                              YouTube
-                            </span>
-                          )}
-                          {item.isCustom && (
-                            <span className="bg-amber-100 text-amber-900 px-1 rounded text-[8px]">Kustom</span>
-                          )}
-                        </div>
-                        <h5 className="text-xs font-black text-slate-900 truncate">
-                          {item.judul}
-                        </h5>
-                        <span className="text-[10px] text-slate-500 truncate block">
-                          {item.materi}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Quick Share, Edit & Delete Buttons */}
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleOpenShareVideo(item);
-                        }}
-                        className="p-1.5 rounded-lg text-emerald-600 hover:text-emerald-800 hover:bg-emerald-100 transition cursor-pointer"
-                        title="Share Video ke Dashboard Siswa"
-                      >
-                        <Share2 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleEditVideo(item);
-                        }}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-sky-700 hover:bg-sky-100 transition cursor-pointer"
-                        title="Edit Video"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteVideo(item.id, item.judul);
-                        }}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-100 transition cursor-pointer"
-                        title="Hapus Video"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+            {/* Right Deck (~33%): Playlist Video & Video Terkirim ke Siswa */}
+            <div className="lg:col-span-4 p-4 sm:p-5 rounded-3xl bg-white border border-slate-200 space-y-4">
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200/80">
+                <button
+                  type="button"
+                  onClick={() => setVideoRightTab("playlist")}
+                  className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap tabular-nums ${
+                    videoRightTab === "playlist"
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Daftar Putar ({filteredVideos.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVideoRightTab("shared")}
+                  className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap tabular-nums ${
+                    videoRightTab === "shared"
+                      ? "bg-white text-emerald-800 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Terkirim ke Siswa ({sharedVideos.length})
+                </button>
               </div>
+
+              {videoRightTab === "playlist" ? (
+                filteredVideos.length === 0 ? (
+                  <div className="py-10 px-4 text-center rounded-2xl bg-slate-50 border border-dashed border-slate-300 space-y-2">
+                    <VideoIcon className="w-7 h-7 text-slate-400 mx-auto" />
+                    <p className="text-xs font-semibold text-slate-700">
+                      Tidak ada video yang cocok dengan filter pencarian.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedKelas("SEMUA");
+                        setSearchQuery("");
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      Reset Filter Video
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 max-h-[560px] overflow-y-auto pr-1">
+                    {filteredVideos.map((item) => {
+                      const isPlayingItem = activeVideo.id === item.id;
+                      return (
+                        <div
+                          key={item.id}
+                          className={`p-3 rounded-2xl border transition flex items-center justify-between gap-2.5 ${
+                            isPlayingItem
+                              ? "bg-sky-50 border-sky-400"
+                              : "bg-white border-slate-200 hover:border-sky-300 hover:bg-slate-50"
+                          }`}
+                        >
+                          <div
+                            onClick={() => {
+                              setActiveVideo(item);
+                              setVideoAutoPlay(true);
+                            }}
+                            className="flex items-center gap-3 min-w-0 flex-1 cursor-pointer"
+                          >
+                            <div
+                              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                                isPlayingItem
+                                  ? "bg-emerald-600 text-white"
+                                  : "bg-sky-600 text-white"
+                              }`}
+                            >
+                              <Play className="w-4 h-4 fill-white ml-0.5" />
+                            </div>
+
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 font-medium truncate">
+                                <span className="text-sky-800 font-semibold">Kelas {item.kelas}</span>
+                                <span aria-hidden="true">·</span>
+                                <span className="tabular-nums">{item.durasi}</span>
+                                <span aria-hidden="true">·</span>
+                                <span>{isIndexedDbVideoUrl(item.videoUrl) ? "MP4 Lokal" : "YouTube"}</span>
+                              </div>
+                              <h5 className="text-xs font-bold text-slate-900 truncate mt-0.5">
+                                {item.judul}
+                              </h5>
+                              <span className="text-[11px] text-slate-500 truncate block">
+                                {item.materi}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleOpenShareVideo(item);
+                              }}
+                              className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-100 transition cursor-pointer"
+                              title="Bagikan Video ke Siswa"
+                            >
+                              <Share2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleEditVideo(item);
+                              }}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-sky-700 hover:bg-sky-100 transition cursor-pointer"
+                              title="Edit Video"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteVideo(item.id, item.judul);
+                              }}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-100 transition cursor-pointer"
+                              title="Hapus Video"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )
+              ) : sharedVideos.length === 0 ? (
+                <div className="py-10 px-4 text-center rounded-2xl bg-slate-50 border border-dashed border-slate-300 space-y-2.5">
+                  <Share2 className="w-7 h-7 text-slate-400 mx-auto" />
+                  <p className="text-xs font-semibold text-slate-700">
+                    Belum ada video pembelajaran yang dibagikan ke siswa.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenShareVideo(activeVideo)}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Share Video Aktif Sekarang
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2.5 max-h-[560px] overflow-y-auto pr-1">
+                  {sharedVideos.map((sv) => {
+                    const subsCount = sharedSubmissions.filter((s) => s.sharedMediaId === sv.id).length;
+                    return (
+                      <div
+                        key={sv.id}
+                        className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                          <span className="font-semibold text-slate-700">
+                            {sv.rombelTarget && sv.rombelTarget !== "SEMUA"
+                              ? `Kelas ${sv.rombelTarget}`
+                              : sv.kelasTarget === "SEMUA"
+                              ? "Semua Kelas"
+                              : `Kelas ${sv.kelasTarget} SMP`}
+                          </span>
+                          <span className="font-semibold text-emerald-700 tabular-nums">
+                            {subsCount} siswa tuntas
+                          </span>
+                        </div>
+                        <h5 className="text-xs font-bold text-slate-900 line-clamp-2">{sv.judul}</h5>
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMonitorFilterType("video");
+                              setSelectedMonitorMediaId(sv.id);
+                              setIsMonitorSharedModalOpen(true);
+                            }}
+                            className="text-xs font-semibold text-sky-700 hover:underline flex items-center gap-1 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Lihat Catatan Siswa</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleUnshareFromSiswa(sv.id, sv.judul)}
+                            className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+                          >
+                            Tarik
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         </div>
       )}
 
       {/* ========================================================= */}
-      {/* SECTION 2: PAI SMART GAME GENERATOR (6 GAME AI)           */}
+      {/* LAYAR 2: KHUSUS GAME EDUKASI (PAI SMART GAME STUDIO)      */}
       {/* ========================================================= */}
-      {(activeCategory === "game" || activeCategory === "overview") && (
-        <PaiSmartGameGeneratorGuru
-          guruNama={guruNama}
-          namaSekolah={namaSekolah}
-          classes={classes}
-        />
+      {activeCategory === "game" && (
+        <div className="animate-fadeIn">
+          <PaiSmartGameGeneratorGuru
+            guruNama={guruNama}
+            namaSekolah={namaSekolah}
+            classes={classes}
+          />
+        </div>
       )}
 
-
-
       {/* ========================================================= */}
-      {/* SECTION 4: CBT (COMPUTER BASED TEST) PAI                  */}
+      {/* LAYAR 3: KHUSUS CBT (COMPUTER BASED TEST) PAI             */}
       {/* ========================================================= */}
-      {(activeCategory === "lms" || activeCategory === "overview") && (
-        <div className="p-6 rounded-3xl bg-gradient-to-b from-purple-950/20 via-white to-white border border-purple-200/90 shadow-md space-y-6">
-          {/* CBT Banner & Fast Token Bar */}
-          <div className="p-5 md:p-6 rounded-2xl bg-gradient-to-r from-[#29084e] via-[#46178f] to-[#1c0535] text-white shadow-xl relative overflow-hidden flex flex-col md:flex-row md:items-center justify-between gap-5">
-            <div className="relative z-10 space-y-2 max-w-xl">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400 text-slate-950 font-black text-[10px] tracking-wider uppercase">
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>CBT PAI • COMPUTER BASED TEST</span>
+      {activeCategory === "lms" && (
+        <div className="space-y-5 animate-fadeIn">
+          {/* CBT Command Banner & Fast Token Room Entry */}
+          <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-r from-[#240b47] via-[#3d167a] to-[#1a0736] text-white shadow-lg flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+            <div className="space-y-2.5 max-w-2xl">
+              <div className="text-xs font-semibold text-amber-300">
+                Sistem Ujian Berbasis Komputer · Kurikulum Merdeka PAI
               </div>
-              <h3 className="text-xl md:text-2xl font-black text-white tracking-tight">
-                Sistem Ujian Berbasis Komputer (CBT) PAI
-              </h3>
-              <p className="text-xs text-purple-200 leading-relaxed">
-                Kelola asesmen & ujian digital berbasis komputer: terbitkan Token Ruang CBT, tugaskan ujian berbatas waktu, kelola bank soal Pilihan Ganda & Essay, serta pantau hasil skor siswa secara langsung.
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-white tracking-tight">
+                Ruang Ujian CBT &amp; Bank Soal Digital
+              </h2>
+              <p className="text-xs sm:text-sm text-purple-100/90 leading-relaxed">
+                Kelola paket asesmen sumatif &amp; formatif PAI: terbitkan Token Ruang Ujian, atur batas waktu pengerjaan, kelola soal Pilihan Ganda dan Essay, serta pantau nilai siswa secara langsung.
               </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleOpenUploadModal("lms")}
+                  className="px-4 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Terbitkan Paket CBT Baru</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiKelas(selectedKelas === "SEMUA" ? "7" : selectedKelas);
+                    setAiMediaType("lms");
+                    setIsAiModalOpen(true);
+                  }}
+                  className="px-3.5 py-2 bg-white/15 hover:bg-white/25 text-white font-semibold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Generate Paket CBT AI</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleStartLiveGame()}
+                  className="px-3.5 py-2 bg-white/10 hover:bg-white/20 text-purple-100 font-semibold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Zap className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Simulasi CBT Cepat</span>
+                </button>
+              </div>
             </div>
 
             {/* Fast Token Joiner Box */}
-            <div className="relative z-10 bg-white/10 backdrop-blur-md p-4 rounded-2xl border border-white/20 flex flex-col sm:flex-row items-center gap-2.5 shrink-0">
-              <div className="text-left w-full sm:w-auto">
-                <span className="text-[10px] uppercase font-black text-amber-300 block">🖥️ Masuk Ruang CBT</span>
-                <span className="text-xs text-purple-200">Masukkan 6 Digit Token CBT</span>
+            <div className="bg-white/10 backdrop-blur-md p-4 rounded-2xl border border-white/20 space-y-2.5 shrink-0 lg:w-72">
+              <div>
+                <span className="text-xs font-bold text-amber-300 block">
+                  Masuk Ruang CBT via Token
+                </span>
+                <span className="text-[11px] text-purple-200">
+                  Masukkan 6 digit token ruang ujian
+                </span>
               </div>
-              <div className="flex items-center gap-2 w-full sm:w-auto">
+              <div className="flex items-center gap-2">
                 <input
                   type="text"
                   maxLength={7}
                   value={gamePinInput}
                   onChange={(e) => setGamePinInput(e.target.value)}
                   placeholder="842 109"
-                  className="w-32 bg-white text-slate-950 font-black tracking-widest text-center text-sm py-2 px-3 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-400 shadow-inner"
+                  className="flex-1 min-w-0 bg-white text-slate-950 font-bold tracking-widest text-center text-sm py-2 px-3 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-400 font-mono"
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       handleJoinGamePin();
@@ -2195,7 +2815,7 @@ export default function MediaAjarView({
                 <button
                   type="button"
                   onClick={handleJoinGamePin}
-                  className="px-4 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs rounded-xl shadow-md transition cursor-pointer shrink-0 active:scale-95"
+                  className="px-4 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs rounded-xl transition cursor-pointer shrink-0 whitespace-nowrap"
                 >
                   Masuk CBT
                 </button>
@@ -2203,35 +2823,56 @@ export default function MediaAjarView({
             </div>
           </div>
 
-          {/* Action Bar */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-purple-100">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xs font-black text-purple-950 uppercase tracking-wide">
-                Daftar Paket Ujian CBT PAI (Kelas 7, 8, & 9 SMP)
-              </span>
-              <span className="px-2.5 py-0.5 rounded-full bg-purple-100 text-[#46178f] font-extrabold text-[10px]">
-                {filteredLms.length} Paket CBT
-              </span>
-              <button
-                type="button"
-                onClick={() => handleStartLiveGame()}
-                className="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-950 font-black text-[10px] rounded-lg border border-amber-300 flex items-center gap-1 transition"
-              >
-                <Zap className="w-3 h-3 text-amber-600 fill-amber-500" />
-                <span>Simulasi CBT Cepat</span>
-              </button>
+          {/* CBT Filter, Search & Actions Bar */}
+          <div className="p-4 sm:p-5 rounded-2xl bg-white border border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200/80">
+                {(["SEMUA", "7", "8", "9"] as KelasFilter[]).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setSelectedKelas(k)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      selectedKelas === k
+                        ? "bg-[#46178f] text-white shadow-xs"
+                        : "text-slate-600 hover:text-slate-900 hover:bg-white/70"
+                    }`}
+                  >
+                    {k === "SEMUA" ? "Semua Kelas" : `Kelas ${k}`}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200/80">
+                {(["SEMUA", "Aktif", "Draft"] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setCbtStatusFilter(st)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      cbtStatusFilter === st
+                        ? "bg-white text-slate-900 shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    {st === "SEMUA" ? "Semua Status" : st}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative min-w-[220px]">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  placeholder="Cari paket ujian atau materi..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full pl-8 pr-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium focus:outline-[#46178f] focus:bg-white"
+                />
+              </div>
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={() => handleOpenUploadModal("lms")}
-                className="px-3.5 py-2 bg-[#46178f] hover:bg-[#5a2ea6] text-white font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer shadow-sm active:scale-95"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Terbitkan Paket CBT Baru</span>
-              </button>
-
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -2239,515 +2880,551 @@ export default function MediaAjarView({
                   navigator.clipboard.writeText(url);
                   showToast("Tautan Ujian CBT PAI berhasil disalin ke clipboard!");
                 }}
-                className="px-3.5 py-2 bg-purple-50 hover:bg-purple-100 text-[#46178f] border border-purple-200 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer active:scale-95"
+                className="px-3.5 py-2 bg-purple-50 hover:bg-purple-100 text-[#46178f] border border-purple-200 font-semibold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
               >
-                <Share2 className="w-3.5 h-3.5 text-purple-700" />
+                <Copy className="w-3.5 h-3.5" />
                 <span>Salin Tautan CBT</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openMonitorForType("lms")}
+                className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 font-semibold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+              >
+                <Users className="w-3.5 h-3.5 text-emerald-700" />
+                <span>Hasil CBT Siswa ({sharedCbtItems.length})</span>
               </button>
             </div>
           </div>
 
-          {/* CBT Modules Grid per Class */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {filteredLms.map((item) => (
-              <div
-                key={item.id}
-                className="rounded-3xl bg-white border-2 border-purple-100 hover:border-[#8854c0] hover:shadow-xl transition-all duration-200 flex flex-col justify-between overflow-hidden group shadow-xs"
-              >
-                {/* Card Top Banner */}
-                <div className="p-4 bg-gradient-to-r from-purple-50 via-indigo-50 to-purple-50 border-b border-purple-100 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="px-2.5 py-1 rounded-xl bg-[#46178f] text-white font-black text-[10px] shadow-xs">
-                      Kelas {item.kelas} SMP
-                    </span>
-                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                      ● {item.status}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => handleEditLms(item)}
-                      className="text-slate-400 hover:text-amber-600 p-1.5 rounded-lg hover:bg-amber-50 transition cursor-pointer"
-                      title="Edit Paket CBT"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteLms(item.id, item.judul)}
-                      className="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition cursor-pointer"
-                      title="Hapus Paket CBT"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="p-5 space-y-3">
-                  <div>
-                    <h4 className="text-base font-black text-slate-900 group-hover:text-[#46178f] transition line-clamp-1">
-                      {item.judul}
-                    </h4>
-                    <p className="text-xs text-slate-600 line-clamp-2 mt-1">
-                      {item.deskripsi}
-                    </p>
-                  </div>
-
-                  {/* CBT Metric Boxes */}
-                  <div className="grid grid-cols-2 gap-2 pt-1">
-                    <div className="p-2 rounded-xl bg-purple-50/80 border border-purple-100">
-                      <span className="text-[10px] text-purple-700 font-bold block">⏱️ Sesi & Materi</span>
-                      <strong className="text-xs text-slate-900">{item.videoCount} Paket Sesi</strong>
-                    </div>
-                    <div className="p-2 rounded-xl bg-amber-50/80 border border-amber-100 flex items-center justify-between">
-                      <div>
-                        <span className="text-[10px] text-amber-800 font-bold block">📝 Bank Soal CBT</span>
-                        <strong className="text-xs text-slate-900">{item.kuisCount || 5} Soal PG/Essay</strong>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleEditLms(item);
-                          setIsInlineAddingSoal(true);
-                        }}
-                        className="px-2 py-1 rounded-lg bg-amber-200 hover:bg-amber-300 text-amber-950 font-black text-[10px] transition cursor-pointer flex items-center gap-1 shadow-2xs"
-                        title="Buka Bank Soal CBT & Tambah Soal untuk Paket Ini"
-                      >
-                        <Plus className="w-3 h-3" />
-                        <span>+ Soal</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-100">
-                    <span className="font-semibold text-purple-900">🖥️ Token & Penugasan CBT</span>
-                    <span className="font-bold text-emerald-600">🎯 Skor Otomatis</span>
-                  </div>
-                </div>
-
-                {/* CBT Action Buttons */}
-                <div className="p-4 pt-0 space-y-2">
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleStartLiveGame(item)}
-                      className="py-2.5 px-3 bg-[#46178f] hover:bg-[#5a2ea6] text-white font-black text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer shadow-md active:scale-95"
-                    >
-                      <Zap className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
-                      <span>Simulasi CBT</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenAssignPr(item)}
-                      className="py-2.5 px-3 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer shadow-md active:scale-95"
-                    >
-                      <Clock className="w-3.5 h-3.5" />
-                      <span>Tugaskan CBT</span>
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => handleOpenDigitalClass(item)}
-                    className="w-full py-2.5 bg-purple-50 hover:bg-purple-100 text-[#46178f] font-extrabold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer border border-purple-200 active:scale-98"
-                  >
-                    <BookOpen className="w-3.5 h-3.5" />
-                    <span>Preview Ruang CBT</span>
-                    <ArrowRight className="w-3.5 h-3.5 text-purple-700" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleOpenShareLms(item)}
-                    className="w-full py-2.5 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-500 hover:to-teal-600 text-white font-black text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer shadow-md active:scale-98"
-                  >
-                    <Share2 className="w-3.5 h-3.5 text-amber-300" />
-                    <span>Share ke Dashboard Siswa</span>
-                  </button>
-                </div>
+          {/* CBT Modules Grid */}
+          {filteredLms.length === 0 ? (
+            <div className="p-10 rounded-3xl bg-white border border-dashed border-slate-300 text-center space-y-3">
+              <GraduationCap className="w-9 h-9 text-slate-400 mx-auto" />
+              <h3 className="font-display text-base font-bold text-slate-900">
+                Belum ada Paket Ujian CBT yang sesuai
+              </h3>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Ubah filter kelas/pencarian atau terbitkan paket ujian CBT baru untuk kelas VII, VIII, atau IX SMP.
+              </p>
+              <div className="flex justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedKelas("SEMUA");
+                    setCbtStatusFilter("SEMUA");
+                    setSearchQuery("");
+                  }}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold cursor-pointer"
+                >
+                  Tampilkan Semua Paket
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenUploadModal("lms")}
+                  className="px-4 py-2 rounded-xl bg-[#46178f] hover:bg-[#5a2ea6] text-white text-xs font-semibold cursor-pointer"
+                >
+                  Terbitkan Paket CBT Baru
+                </button>
               </div>
-            ))}
-          </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {filteredLms.map((item) => {
+                const soalItems = item.soalList && item.soalList.length > 0 ? item.soalList : [];
+                const totalCount = soalItems.length > 0 ? soalItems.length : item.kuisCount || 5;
+                const pgCount =
+                  soalItems.length > 0
+                    ? soalItems.filter((s) => s.tipe === "pilihan_ganda").length
+                    : item.kuisCount || 5;
+                const otherObjCount =
+                  soalItems.length > 0
+                    ? soalItems.filter(
+                        (s) =>
+                          s.tipe === "pilihan_ganda_kompleks" ||
+                          s.tipe === "benar_salah" ||
+                          s.tipe === "menjodohkan" ||
+                          s.tipe === "isian_singkat"
+                      ).length
+                    : 0;
+                const essayCount =
+                  soalItems.length > 0
+                    ? soalItems.filter((s) => s.tipe === "essay").length
+                    : 0;
+
+                return (
+                  <article
+                    key={item.id}
+                    className="rounded-3xl bg-white border border-slate-200 hover:border-[#8854c0] hover:shadow-md transition-all duration-200 flex flex-col justify-between p-5 gap-4 group"
+                  >
+                    <div className="space-y-3">
+                      {/* Clean unboxed metadata header */}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs text-slate-500 font-medium truncate">
+                          <span className="font-bold text-[#46178f]">Kelas {item.kelas} SMP</span>
+                          <span aria-hidden="true">·</span>
+                          <span>Sem {item.semester}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className={item.status === "Aktif" ? "text-emerald-700 font-semibold" : "text-amber-700 font-semibold"}>
+                            {item.status}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleEditLms(item)}
+                            className="text-slate-400 hover:text-amber-600 p-1.5 rounded-lg hover:bg-amber-50 transition cursor-pointer"
+                            title="Edit Paket & Kelola Bank Soal"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteLms(item.id, item.judul)}
+                            className="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition cursor-pointer"
+                            title="Hapus Paket CBT"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <h3 className="font-display text-base font-bold text-slate-900 group-hover:text-[#46178f] transition-colors line-clamp-2 leading-snug">
+                          {item.judul}
+                        </h3>
+                        <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
+                          {item.deskripsi}
+                        </p>
+                      </div>
+
+                      {/* Bank Soal Summary Row */}
+                      <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-2">
+                        <div className="text-xs text-slate-600 tabular-nums">
+                          <span className="font-bold text-slate-900 block">
+                            {totalCount} Soal CBT ({pgCount} PG
+                            {otherObjCount > 0 ? ` · ${otherObjCount} Variasi` : ""}
+                            {essayCount > 0 ? ` · ${essayCount} Esai` : ""})
+                          </span>
+                          <span className="text-[11px] text-slate-500">{item.materi}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleEditLms(item);
+                            setIsInlineAddingSoal(true);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 font-bold text-xs transition cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0"
+                          title="Kelola & Tambah Soal CBT"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Kelola Soal</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* CBT Action Buttons */}
+                    <div className="space-y-2 pt-1 border-t border-slate-100">
+                      <div className="grid grid-cols-2 gap-2 pt-2">
+                        <button
+                          type="button"
+                          onClick={() => handleStartLiveGame(item)}
+                          className="py-2.5 px-3 bg-[#46178f] hover:bg-[#5a2ea6] text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          <Zap className="w-3.5 h-3.5 text-amber-300" />
+                          <span>Simulasi CBT</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenAssignPr(item)}
+                          className="py-2.5 px-3 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>Tugaskan CBT</span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenDigitalClass(item)}
+                          className="py-2 px-3 bg-purple-50 hover:bg-purple-100 text-[#46178f] font-semibold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer border border-purple-200 whitespace-nowrap"
+                        >
+                          <BookOpen className="w-3.5 h-3.5" />
+                          <span>Preview Ruang</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleOpenShareLms(item)}
+                          className="py-2 px-3 bg-emerald-700 hover:bg-emerald-600 text-white font-semibold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          <span>Share Siswa</span>
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Pantauan Ujian CBT yang Aktif di Dashboard Siswa */}
+          {sharedCbtItems.length > 0 && (
+            <div className="p-5 rounded-3xl bg-white border border-slate-200 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                <div>
+                  <h3 className="font-display text-sm font-bold text-slate-900">
+                    Ujian CBT Aktif di Dashboard Siswa
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Pantau jumlah peserta yang telah menyelesaikan ujian CBT beserta jawaban PG &amp; Essay mereka.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openMonitorForType("lms")}
+                  className="px-3.5 py-2 rounded-xl bg-[#46178f] hover:bg-[#5a2ea6] text-white font-semibold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-auto"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Buka Rekap CBT Siswa</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {sharedCbtItems.map((cbt) => {
+                  const subsCount = sharedSubmissions.filter((s) => s.sharedMediaId === cbt.id).length;
+                  return (
+                    <div
+                      key={cbt.id}
+                      onClick={() => {
+                        setMonitorFilterType("lms");
+                        setSelectedMonitorMediaId(cbt.id);
+                        setIsMonitorSharedModalOpen(true);
+                      }}
+                      className="p-3.5 rounded-2xl bg-slate-50 hover:bg-purple-50/60 border border-slate-200/80 cursor-pointer transition space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between text-xs text-slate-500">
+                        <span className="font-semibold text-[#46178f]">
+                          {cbt.rombelTarget && cbt.rombelTarget !== "SEMUA"
+                            ? `Kelas ${cbt.rombelTarget}`
+                            : cbt.kelasTarget === "SEMUA"
+                            ? "Semua Kelas"
+                            : `Kelas ${cbt.kelasTarget} SMP`}
+                        </span>
+                        <span className="font-bold text-emerald-700 tabular-nums">
+                          {subsCount} selesai
+                        </span>
+                      </div>
+                      <h4 className="text-xs font-bold text-slate-900 line-clamp-1">{cbt.judul}</h4>
+                      <span className="text-[11px] text-slate-500 block truncate">
+                        Batas: {cbt.deadline ? cbt.deadline.replace("T", " ") : "Tidak dibatasi"}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
       {/* ========================================================= */}
-      {/* MODAL SIMULASI CBT LIVE (TOKEN & ARENA UJIAN)             */}
+      {/* MODAL SIMULASI CBT LIVE (TOKEN & ANTARMUKA CBT TERPADU)   */}
       {/* ========================================================= */}
       {isWaygroundGameOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto animate-fadeIn">
-          <div className="bg-gradient-to-br from-[#1d0637] via-[#2d0a57] to-[#120224] text-white rounded-3xl max-w-3xl w-full p-5 sm:p-7 shadow-2xl border-2 border-purple-500/40 space-y-6 my-6 relative overflow-hidden">
-            {/* Ambient Background Glows */}
-            <div className="absolute -top-24 -right-24 w-72 h-72 bg-purple-500/20 rounded-full blur-3xl pointer-events-none" />
-            <div className="absolute -bottom-24 -left-24 w-72 h-72 bg-amber-500/20 rounded-full blur-3xl pointer-events-none" />
-
-            {/* Modal Header */}
-            <div className="flex items-center justify-between pb-4 border-b border-purple-500/30 relative z-10">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-amber-400 text-slate-950 flex items-center justify-center font-black shadow-md">
-                  <Gamepad2 className="w-6 h-6" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-black uppercase tracking-wider text-amber-300 bg-amber-400/20 px-2 py-0.5 rounded-md">
-                      SIMULASI CBT LIVE
-                    </span>
-                    <span className="text-xs text-purple-300">
-                      Kelas {waygroundSelectedPaket?.kelas || "7"} SMP
-                    </span>
-                  </div>
-                  <h3 className="text-base sm:text-lg font-black text-white line-clamp-1">
-                    {waygroundSelectedPaket?.judul || "Paket Ujian CBT PAI"}
-                  </h3>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setWaygroundSound(!waygroundSound)}
-                  className={`p-2 rounded-xl border transition ${
-                    waygroundSound
-                      ? "bg-purple-900/60 border-purple-400/40 text-purple-200"
-                      : "bg-slate-800 border-slate-700 text-slate-400"
-                  }`}
-                  title={waygroundSound ? "Suara Aktif" : "Suara Dibisukan"}
-                >
-                  {waygroundSound ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsWaygroundGameOpen(false)}
-                  className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition text-sm cursor-pointer"
-                  title="Tutup Arena"
-                >
-                  ✕
-                </button>
-              </div>
-            </div>
-
-            {/* PHASE 1: LOBBY / RUANG TUNGGU CBT */}
-            {waygroundPhase === "lobby" && (
-              <div className="space-y-6 text-center py-4 relative z-10">
-                <div className="space-y-2">
-                  <span className="text-xs uppercase tracking-widest text-purple-300 font-extrabold block">
-                    Beri Tahu Siswa untuk Membuka Aplikasi & Masukkan Token CBT:
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-md flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto animate-fadeIn">
+          {waygroundPhase === "game" ? (
+            <div className="max-w-7xl w-full my-auto space-y-2.5">
+              {/* Bar Kontrol Simulasi Guru di atas layar CBT */}
+              <div className="px-4 py-2 rounded-2xl bg-white/95 border border-sky-200 shadow-lg flex items-center justify-between gap-3 flex-wrap text-xs">
+                <div className="flex items-center gap-2 text-slate-700 font-semibold">
+                  <Monitor className="w-4 h-4 text-[#0c56c8]" />
+                  <span>
+                    Pratinjau Simulasi Guru ·{" "}
+                    <strong className="text-slate-900">
+                      {waygroundSelectedPaket?.judul || "Paket Ujian CBT PAI"}
+                    </strong>
                   </span>
-                  <div className="inline-block p-4 sm:p-5 rounded-3xl bg-white/10 border-2 border-amber-400/50 backdrop-blur-md shadow-2xl">
-                    <h1 className="text-4xl sm:text-6xl font-black tracking-widest text-amber-300 font-mono select-all">
-                      {waygroundGamePin}
-                    </h1>
+                </div>
+                <div className="flex items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={simShowExplanation}
+                      onChange={(e) => setSimShowExplanation(e.target.checked)}
+                      className="rounded border-slate-300 text-[#0c56c8]"
+                    />
+                    <span>Tampilkan Pembahasan</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setIsWaygroundGameOpen(false)}
+                    className="px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
+                  >
+                    Tutup
+                  </button>
+                </div>
+              </div>
+
+              <CbtExamWorkspace
+                schoolName={namaSekolah || "UPT SMPN 2 Rebang Tangkas"}
+                examTitle={waygroundSelectedPaket?.judul || "Simulasi Ujian CBT PAI"}
+                materiTitle={waygroundSelectedPaket?.materi || "Materi PAI SMP"}
+                studentName={`Simulasi (${guruNama})`}
+                className={`Kelas ${waygroundSelectedPaket?.kelas || "7"} SMP`}
+                subjectName="PAI"
+                durationMinutes={Math.max(
+                  5,
+                  Math.ceil((simulationUnifiedQuestions.length * 90) / 60)
+                )}
+                secondsLeft={simSecondsLeft}
+                questions={simulationUnifiedQuestions}
+                visibleQuestions={simulationUnifiedQuestions.slice(
+                  simCurrentIdx,
+                  simCurrentIdx + 1
+                )}
+                currentIndex={simCurrentIdx}
+                answersMap={simAnswersMap}
+                flaggedSet={simFlaggedSet}
+                onSelectIndex={(idx) => setSimCurrentIdx(idx)}
+                onPrev={() => setSimCurrentIdx((p) => Math.max(0, p - 1))}
+                onNext={() =>
+                  setSimCurrentIdx((p) =>
+                    Math.min(Math.max(0, simulationUnifiedQuestions.length - 1), p + 1)
+                  )
+                }
+                onAnswerChange={(qId, ans) =>
+                  setSimAnswersMap((prev) => ({ ...prev, [qId]: ans }))
+                }
+                onToggleFlag={(qId) =>
+                  setSimFlaggedSet((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(qId)) next.delete(qId);
+                    else next.add(qId);
+                    return next;
+                  })
+                }
+                onFinishClick={handleFinishCbtSimulation}
+                onExit={() => setWaygroundPhase("lobby")}
+                exitLabel="Kembali ke Lobby"
+                syncStatus="simulation"
+                showExplanationImmediately={simShowExplanation}
+              />
+            </div>
+          ) : (
+            <div className="bg-gradient-to-br from-[#1d0637] via-[#2d0a57] to-[#120224] text-white rounded-3xl max-w-3xl w-full p-5 sm:p-7 shadow-2xl border-2 border-purple-500/40 space-y-6 my-6 relative overflow-hidden">
+              {/* Ambient Background Glows */}
+              <div className="absolute -top-24 -right-24 w-72 h-72 bg-purple-500/20 rounded-full blur-3xl pointer-events-none" />
+              <div className="absolute -bottom-24 -left-24 w-72 h-72 bg-amber-500/20 rounded-full blur-3xl pointer-events-none" />
+
+              {/* Modal Header */}
+              <div className="flex items-center justify-between pb-4 border-b border-purple-500/30 relative z-10">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-amber-400 text-slate-950 flex items-center justify-center font-black shadow-md">
+                    <Monitor className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-amber-300 bg-amber-400/20 px-2 py-0.5 rounded-md">
+                        SIMULASI CBT LIVE
+                      </span>
+                      <span className="text-xs text-purple-300">
+                        Kelas {waygroundSelectedPaket?.kelas || "7"} SMP
+                      </span>
+                    </div>
+                    <h3 className="text-base sm:text-lg font-black text-white line-clamp-1">
+                      {waygroundSelectedPaket?.judul || "Paket Ujian CBT PAI"}
+                    </h3>
                   </div>
                 </div>
 
-                <div className="flex items-center justify-center gap-2 flex-wrap">
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(waygroundGamePin.replace(/\s+/g, ""));
-                      showToast(`Kode Token CBT ${waygroundGamePin} berhasil disalin!`);
-                    }}
-                    className="px-4 py-2 bg-purple-900/80 hover:bg-purple-800 text-purple-200 border border-purple-400/40 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                    onClick={() => setWaygroundSound(!waygroundSound)}
+                    className={`p-2 rounded-xl border transition ${
+                      waygroundSound
+                        ? "bg-purple-900/60 border-purple-400/40 text-purple-200"
+                        : "bg-slate-800 border-slate-700 text-slate-400"
+                    }`}
+                    title={waygroundSound ? "Suara Aktif" : "Suara Dibisukan"}
                   >
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Salin Token CBT</span>
+                    {waygroundSound ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      const link = `${window.location.origin}/cbt/join?token=${waygroundGamePin.replace(/\s+/g, "")}`;
-                      navigator.clipboard.writeText(link);
-                      showToast("Tautan langsung ruang ujian CBT berhasil disalin!");
-                    }}
-                    className="px-4 py-2 bg-purple-900/80 hover:bg-purple-800 text-purple-200 border border-purple-400/40 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                    onClick={() => setIsWaygroundGameOpen(false)}
+                    className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition text-sm cursor-pointer"
+                    title="Tutup Arena"
                   >
-                    <Share2 className="w-3.5 h-3.5" />
-                    <span>Salin Link Ruang CBT</span>
+                    ✕
                   </button>
-                  {waygroundSelectedPaket && (
+                </div>
+              </div>
+
+              {/* PHASE 1: LOBBY / RUANG TUNGGU CBT */}
+              {waygroundPhase === "lobby" && (
+                <div className="space-y-6 text-center py-4 relative z-10">
+                  <div className="space-y-2">
+                    <span className="text-xs uppercase tracking-widest text-purple-300 font-extrabold block">
+                      Token Ruang Simulasi CBT (Siap Diuji Coba Guru):
+                    </span>
+                    <div className="inline-block p-4 sm:p-5 rounded-3xl bg-white/10 border-2 border-amber-400/50 backdrop-blur-md shadow-2xl">
+                      <h1 className="text-4xl sm:text-6xl font-black tracking-widest text-amber-300 font-mono select-all">
+                        {waygroundGamePin}
+                      </h1>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(waygroundGamePin.replace(/\s+/g, ""));
+                        showToast(`Kode Token CBT ${waygroundGamePin} berhasil disalin!`);
+                      }}
+                      className="px-4 py-2 bg-purple-900/80 hover:bg-purple-800 text-purple-200 border border-purple-400/40 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Salin Token CBT</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const link = `${window.location.origin}/cbt/join?token=${waygroundGamePin.replace(/\s+/g, "")}`;
+                        navigator.clipboard.writeText(link);
+                        showToast("Tautan langsung ruang ujian CBT berhasil disalin!");
+                      }}
+                      className="px-4 py-2 bg-purple-900/80 hover:bg-purple-800 text-purple-200 border border-purple-400/40 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>Salin Link Ruang CBT</span>
+                    </button>
+                    {waygroundSelectedPaket && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsWaygroundGameOpen(false);
+                          handleOpenShareLms(waygroundSelectedPaket);
+                        }}
+                        className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl text-xs font-black inline-flex items-center gap-1.5 transition cursor-pointer shadow-md"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Share ke Dashboard Siswa</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Ringkasan Tipe Soal dalam Paket CBT */}
+                  <div className="p-4 rounded-2xl bg-black/30 border border-purple-500/20 text-left space-y-2">
+                    <div className="flex items-center justify-between text-xs text-purple-200">
+                      <span className="font-bold flex items-center gap-1.5">
+                        <Layers className="w-4 h-4 text-emerald-400" />
+                        Komposisi Soal dalam Simulasi CBT ({simulationUnifiedQuestions.length} Butir):
+                      </span>
+                      <span className="text-[11px] text-emerald-400 font-black">Tampilan Resmi CBT</span>
+                    </div>
+                    <p className="text-xs text-purple-200/90 leading-relaxed">
+                      Setiap butir soal akan ditampilkan lengkap dengan daftar nomor soal, pewaktu ujian, pembaca soal audio, serta panel jawaban otomatis sesuai tipe soal (Pilihan Ganda, PG Kompleks, Benar/Salah, Menjodohkan, Isian Singkat, dan Esai).
+                    </p>
+                  </div>
+
+                  {/* Start Live CBT Button */}
+                  <button
+                    type="button"
+                    onClick={handleStartGameplay}
+                    className="w-full py-4 bg-gradient-to-r from-emerald-400 via-teal-400 to-emerald-400 hover:from-emerald-300 hover:to-teal-300 text-slate-950 font-black text-sm sm:text-base rounded-2xl shadow-xl transition transform active:scale-98 flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Zap className="w-5 h-5 fill-slate-950" />
+                    <span>BUKA SIMULASI CBT ({simulationUnifiedQuestions.length} SOAL)</span>
+                    <ArrowRight className="w-5 h-5" />
+                  </button>
+                </div>
+              )}
+
+              {/* PHASE 3: REKAP HASIL SIMULASI CBT */}
+              {waygroundPhase === "podium" && (
+                <div className="space-y-6 text-center py-4 relative z-10 animate-fadeIn">
+                  <div className="space-y-2">
+                    <div className="w-16 h-16 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center mx-auto shadow-2xl">
+                      <Trophy className="w-9 h-9" />
+                    </div>
+                    <h2 className="text-2xl sm:text-3xl font-black text-white">
+                      Alhamdulillah! Simulasi CBT Selesai
+                    </h2>
+                    <p className="text-xs sm:text-sm text-purple-200">
+                      Sesi Simulasi CBT Materi &ldquo;{waygroundSelectedPaket?.judul}&rdquo; Berhasil Dilaksanakan.
+                    </p>
+                  </div>
+
+                  {/* Score & Accuracy Summary Card */}
+                  <div className="p-5 rounded-2xl bg-white/10 border border-purple-400/30 max-w-lg mx-auto grid grid-cols-3 gap-3 text-center">
+                    <div>
+                      <span className="text-[10px] text-purple-300 font-bold uppercase block">
+                        Skor Objektif
+                      </span>
+                      <span className="text-2xl font-black text-amber-300 tabular-nums">
+                        {simGradableCount > 0
+                          ? Math.round((waygroundCorrectCount / simGradableCount) * 100)
+                          : 100}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-purple-300 font-bold uppercase block">
+                        Benar / Dinilai
+                      </span>
+                      <span className="text-2xl font-black text-emerald-400 tabular-nums">
+                        {waygroundCorrectCount} / {simGradableCount}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-purple-300 font-bold uppercase block">
+                        Poin Simulasi
+                      </span>
+                      <span className="text-2xl font-black text-sky-300 tabular-nums">
+                        {waygroundScore}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Action Buttons */}
+                  <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => handleStartLiveGame(waygroundSelectedPaket || undefined)}
+                      className="w-full sm:w-auto px-5 py-2.5 bg-purple-800 hover:bg-purple-700 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      <span>Ulangi Simulasi CBT</span>
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => {
                         setIsWaygroundGameOpen(false);
-                        handleOpenShareLms(waygroundSelectedPaket);
+                        if (waygroundSelectedPaket) handleOpenAssignPr(waygroundSelectedPaket);
                       }}
-                      className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl text-xs font-black inline-flex items-center gap-1.5 transition cursor-pointer shadow-md"
+                      className="w-full sm:w-auto px-5 py-2.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
                     >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>Share ke Dashboard Siswa</span>
+                      <Clock className="w-4 h-4" />
+                      <span>Tugaskan Sebagai Ujian CBT</span>
                     </button>
-                  )}
-                </div>
 
-                {/* Joined Participants Avatar List */}
-                <div className="p-4 rounded-2xl bg-black/30 border border-purple-500/20 text-left space-y-3">
-                  <div className="flex items-center justify-between text-xs text-purple-300">
-                    <span className="font-bold flex items-center gap-1.5">
-                      <Users className="w-4 h-4 text-emerald-400" />
-                      5 Siswa Siap di Ruang Tunggu CBT:
-                    </span>
-                    <span className="text-[11px] text-emerald-400 font-black animate-pulse">● Siap Ujian</span>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {[
-                      { name: "Ahmad Fauzi", kls: "7A", bg: "bg-emerald-500/20 border-emerald-400/40 text-emerald-200" },
-                      { name: "Siti Nurhaliza", kls: "7B", bg: "bg-blue-500/20 border-blue-400/40 text-blue-200" },
-                      { name: "Dimas Pratama", kls: "7C", bg: "bg-amber-500/20 border-amber-400/40 text-amber-200" },
-                      { name: "Aisyah Azzahra", kls: "7A", bg: "bg-pink-500/20 border-pink-400/40 text-pink-200" },
-                      { name: "Rizky Hidayat", kls: "7B", bg: "bg-indigo-500/20 border-indigo-400/40 text-indigo-200" }
-                    ].map((player, idx) => (
-                      <span
-                        key={idx}
-                        className={`px-3 py-1.5 rounded-xl border text-xs font-black inline-flex items-center gap-1.5 shadow-sm ${player.bg}`}
-                      >
-                        <span className="w-2 h-2 rounded-full bg-current" />
-                        <span>{player.name} ({player.kls})</span>
-                      </span>
-                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setIsWaygroundGameOpen(false)}
+                      className="w-full sm:w-auto px-5 py-2.5 bg-white/10 hover:bg-white/20 text-white font-bold text-xs rounded-xl transition cursor-pointer"
+                    >
+                      Tutup Ruang CBT
+                    </button>
                   </div>
                 </div>
-
-                {/* Start Live CBT Button */}
-                <button
-                  type="button"
-                  onClick={handleStartGameplay}
-                  className="w-full py-4 bg-gradient-to-r from-emerald-400 via-teal-400 to-emerald-400 hover:from-emerald-300 hover:to-teal-300 text-slate-950 font-black text-sm sm:text-base rounded-2xl shadow-xl transition transform active:scale-98 flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Zap className="w-5 h-5 fill-slate-950" />
-                  <span>MULAI SIMULASI CBT ({waygroundQuestions.length} SOAL)</span>
-                  <ArrowRight className="w-5 h-5" />
-                </button>
-              </div>
-            )}
-
-            {/* PHASE 2: GAMEPLAY LIVE INTERAKTIF */}
-            {waygroundPhase === "game" && (
-              <div className="space-y-5 relative z-10">
-                {/* Status Bar */}
-                <div className="flex items-center justify-between text-xs sm:text-sm font-black pb-2 border-b border-purple-500/20 flex-wrap gap-2">
-                  <span className="px-3 py-1 rounded-xl bg-purple-900/60 border border-purple-400/30 text-purple-200">
-                    Soal {waygroundQuestionIdx + 1} dari {waygroundQuestions.length}
-                  </span>
-
-                  <div className="flex items-center gap-3">
-                    <span className="px-3 py-1 rounded-xl bg-amber-400/20 border border-amber-400/50 text-amber-300 flex items-center gap-1 font-black">
-                      <Flame className="w-4 h-4 text-amber-400 fill-amber-400" />
-                      <span>Streak x{waygroundStreak}</span>
-                    </span>
-
-                    <span className="px-3 py-1 rounded-xl bg-emerald-400/20 border border-emerald-400/50 text-emerald-300 font-mono">
-                      🏆 {waygroundScore} Pts
-                    </span>
-                  </div>
-                </div>
-
-                {/* Countdown Timer Bar */}
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between text-[11px] text-purple-300 font-bold">
-                    <span>⏱️ Waktu Tersisa:</span>
-                    <span className={`font-mono text-xs font-black ${waygroundTimer <= 5 ? "text-rose-400 animate-pulse" : "text-amber-300"}`}>
-                      {waygroundTimer} detik
-                    </span>
-                  </div>
-                  <div className="w-full h-2.5 rounded-full bg-white/10 overflow-hidden">
-                    <div
-                      className={`h-full transition-all duration-1000 ${
-                        waygroundTimer > 10 ? "bg-emerald-400" : waygroundTimer > 5 ? "bg-amber-400" : "bg-rose-500"
-                      }`}
-                      style={{ width: `${(waygroundTimer / 20) * 100}%` }}
-                    />
-                  </div>
-                </div>
-
-                {/* Question Box */}
-                <div className="p-5 sm:p-7 rounded-3xl bg-white/10 border border-purple-400/30 backdrop-blur-md text-center space-y-2">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-amber-300 bg-black/40 px-3 py-1 rounded-full inline-block">
-                    {waygroundSelectedPaket?.materi || "Materi PAI SMP"}
-                  </span>
-                  <h2 className="text-base sm:text-xl font-black text-white leading-relaxed">
-                    {waygroundQuestions[waygroundQuestionIdx]?.q}
-                  </h2>
-                </div>
-
-                {/* 4 Colored Wayground Answer Blocks */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {waygroundQuestions[waygroundQuestionIdx]?.options.map((opt, idx) => {
-                    const isSelected = waygroundSelectedAns === idx;
-                    const isCorrect = idx === waygroundQuestions[waygroundQuestionIdx].key;
-                    const isAnswered = waygroundSelectedAns !== null;
-
-                    // Color schemes per option
-                    const colors = [
-                      { bg: "bg-rose-600 hover:bg-rose-500", ring: "ring-rose-400", shape: "▲ Opsi A" },
-                      { bg: "bg-blue-600 hover:bg-blue-500", ring: "ring-blue-400", shape: "◆ Opsi B" },
-                      { bg: "bg-emerald-600 hover:bg-emerald-500", ring: "ring-emerald-400", shape: "● Opsi C" },
-                      { bg: "bg-amber-500 hover:bg-amber-400", ring: "ring-amber-400", shape: "■ Opsi D" }
-                    ];
-
-                    let stateClass = colors[idx].bg;
-                    if (isAnswered) {
-                      if (isCorrect) {
-                        stateClass = "bg-emerald-600 ring-4 ring-emerald-300 scale-[1.02] shadow-xl";
-                      } else if (isSelected && !isCorrect) {
-                        stateClass = "bg-rose-700 opacity-80 ring-2 ring-rose-400";
-                      } else {
-                        stateClass = "bg-slate-800 opacity-40";
-                      }
-                    }
-
-                    return (
-                      <button
-                        key={idx}
-                        type="button"
-                        disabled={isAnswered}
-                        onClick={() => handleSelectWaygroundAnswer(idx)}
-                        className={`p-4 sm:p-5 rounded-2xl text-left font-bold text-white transition-all transform active:scale-95 cursor-pointer flex flex-col justify-between min-h-[90px] shadow-lg ${stateClass}`}
-                      >
-                        <div className="flex items-center justify-between text-xs opacity-90 pb-1">
-                          <span className="font-black uppercase tracking-wider">{colors[idx].shape}</span>
-                          {isAnswered && isCorrect && <span className="text-xs font-black">✓ BENAR!</span>}
-                          {isAnswered && isSelected && !isCorrect && <span className="text-xs font-black">✗ SALAH</span>}
-                        </div>
-                        <span className="text-sm sm:text-base font-extrabold leading-snug">{opt}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Explanation Card and Next Button */}
-                {waygroundSelectedAns !== null && (
-                  <div className="p-4 rounded-2xl bg-black/40 border border-purple-400/40 space-y-3 animate-fadeIn">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-black text-amber-300">📖 Pembahasan & Dalil:</span>
-                        <span className="text-[11px] text-purple-200 italic">
-                          {waygroundQuestions[waygroundQuestionIdx]?.dalil}
-                        </span>
-                      </div>
-                      <p className="text-xs text-purple-100">
-                        {waygroundQuestions[waygroundQuestionIdx]?.exp}
-                      </p>
-                    </div>
-
-                    <div className="flex justify-end pt-1">
-                      <button
-                        type="button"
-                        onClick={handleNextWaygroundQuestion}
-                        className="px-6 py-2.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs sm:text-sm rounded-xl shadow-lg transition transform active:scale-95 flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <span>
-                          {waygroundQuestionIdx + 1 < waygroundQuestions.length ? "Lanjut ke Soal Berikutnya" : "Lihat Hasil Akhir CBT"}
-                        </span>
-                        <ArrowRight className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* PHASE 3: REKAP HASIL SIMULASI CBT */}
-            {waygroundPhase === "podium" && (
-              <div className="space-y-6 text-center py-4 relative z-10 animate-fadeIn">
-                <div className="space-y-2">
-                  <div className="w-16 h-16 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center mx-auto shadow-2xl">
-                    <Trophy className="w-9 h-9" />
-                  </div>
-                  <h2 className="text-2xl sm:text-3xl font-black text-white">Alhamdulillah! Simulasi CBT Selesai</h2>
-                  <p className="text-xs sm:text-sm text-purple-200">
-                    Sesi Simulasi CBT Materi "{waygroundSelectedPaket?.judul}" Berhasil Dilaksanakan.
-                  </p>
-                </div>
-
-                {/* Podium Champions Visualization */}
-                <div className="grid grid-cols-3 gap-2 sm:gap-4 items-end pt-4 max-w-lg mx-auto">
-                  {/* Rank 2 */}
-                  <div className="space-y-2">
-                    <div className="w-10 h-10 rounded-full bg-slate-300 text-slate-900 font-black text-xs flex items-center justify-center mx-auto shadow-md">
-                      2
-                    </div>
-                    <span className="text-xs font-black text-white block truncate">Ahmad Fauzi</span>
-                    <div className="h-24 sm:h-28 rounded-t-2xl bg-gradient-to-t from-slate-600 to-slate-400 flex flex-col justify-center items-center text-white shadow-lg">
-                      <span className="text-xs font-black">🥈 Peringkat 2</span>
-                      <span className="text-[11px] font-mono">3,850 Pts</span>
-                    </div>
-                  </div>
-
-                  {/* Rank 1 (Tallest) */}
-                  <div className="space-y-2">
-                    <div className="w-12 h-12 rounded-full bg-amber-400 text-slate-950 font-black text-sm flex items-center justify-center mx-auto shadow-xl ring-4 ring-amber-300/50">
-                      👑 1
-                    </div>
-                    <span className="text-xs font-black text-amber-300 block truncate">Siti Nurhaliza</span>
-                    <div className="h-32 sm:h-36 rounded-t-2xl bg-gradient-to-t from-amber-600 to-amber-400 flex flex-col justify-center items-center text-slate-950 shadow-2xl">
-                      <span className="text-xs font-black">🥇 Peringkat 1</span>
-                      <span className="text-xs font-mono font-black">4,450 Pts</span>
-                    </div>
-                  </div>
-
-                  {/* Rank 3 */}
-                  <div className="space-y-2">
-                    <div className="w-10 h-10 rounded-full bg-amber-700 text-white font-black text-xs flex items-center justify-center mx-auto shadow-md">
-                      3
-                    </div>
-                    <span className="text-xs font-black text-white block truncate">Dimas Pratama</span>
-                    <div className="h-20 sm:h-24 rounded-t-2xl bg-gradient-to-t from-amber-900 to-amber-700 flex flex-col justify-center items-center text-white shadow-lg">
-                      <span className="text-xs font-black">🥉 Peringkat 3</span>
-                      <span className="text-[11px] font-mono">3,200 Pts</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Score & Accuracy Summary Card */}
-                <div className="p-4 rounded-2xl bg-white/10 border border-purple-400/30 max-w-md mx-auto grid grid-cols-2 gap-3 text-center">
-                  <div>
-                    <span className="text-[10px] text-purple-300 font-bold uppercase block">Skor Simulasi CBT</span>
-                    <span className="text-2xl font-black text-amber-300">{waygroundScore} Pts</span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] text-purple-300 font-bold uppercase block">Tingkat Akurasi</span>
-                    <span className="text-2xl font-black text-emerald-400">
-                      {Math.round((waygroundCorrectCount / waygroundQuestions.length) * 100)}%
-                    </span>
-                  </div>
-                </div>
-
-                {/* Action Buttons */}
-                <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => handleStartLiveGame(waygroundSelectedPaket)}
-                    className="w-full sm:w-auto px-5 py-2.5 bg-purple-800 hover:bg-purple-700 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
-                  >
-                    <RotateCcw className="w-4 h-4" />
-                    <span>Ulangi Simulasi CBT</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsWaygroundGameOpen(false);
-                      if (waygroundSelectedPaket) handleOpenAssignPr(waygroundSelectedPaket);
-                    }}
-                    className="w-full sm:w-auto px-5 py-2.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
-                  >
-                    <Clock className="w-4 h-4" />
-                    <span>Tugaskan Sebagai Ujian CBT</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setIsWaygroundGameOpen(false)}
-                    className="w-full sm:w-auto px-5 py-2.5 bg-white/10 hover:bg-white/20 text-white font-bold text-xs rounded-xl transition cursor-pointer"
-                  >
-                    Tutup Ruang CBT
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -3648,709 +4325,809 @@ export default function MediaAjarView({
               </div>
 
               {/* ========================================================= */}
-              {/* LMS QUESTION BANK MANAGEMENT: PG & ESSAY (INPUT/UPLOAD/DELETE) */}
+              {/* LMS QUESTION BANK MANAGEMENT: 6 TIPE SOAL CBT             */}
               {/* ========================================================= */}
-              {editingItemType === "lms" && (
-                <div className="pt-3 border-t border-purple-200 space-y-4">
-                  {/* Section Banner Header */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-gradient-to-r from-purple-50 via-indigo-50 to-purple-50 border border-purple-200">
+              {editingItemType === "lms" && (() => {
+                const soalTypeMeta: { id: SharedMediaSoalType; label: string; short: string; badge: string }[] = [
+                  { id: "pilihan_ganda", label: "Pilihan Ganda", short: "PG", badge: "bg-blue-100 text-blue-900 border-blue-200" },
+                  { id: "pilihan_ganda_kompleks", label: "PG Kompleks", short: "PGK", badge: "bg-indigo-100 text-indigo-900 border-indigo-200" },
+                  { id: "benar_salah", label: "Benar / Salah", short: "B/S", badge: "bg-emerald-100 text-emerald-900 border-emerald-200" },
+                  { id: "menjodohkan", label: "Menjodohkan", short: "Jodoh", badge: "bg-violet-100 text-violet-900 border-violet-200" },
+                  { id: "isian_singkat", label: "Isian Singkat", short: "Isian", badge: "bg-cyan-100 text-cyan-900 border-cyan-200" },
+                  { id: "essay", label: "Esai / Uraian", short: "Esai", badge: "bg-amber-100 text-amber-950 border-amber-200" }
+                ];
+
+                const renderQuestionEditorFields = () => (
+                  <div className="space-y-3.5">
+                    {/* Pemilih 6 Tipe Soal CBT */}
                     <div>
-                      <div className="flex items-center gap-2">
-                        <span className="px-2.5 py-0.5 rounded-full bg-[#46178f] text-white font-black text-[10px] uppercase tracking-wider">
-                          BANK SOAL UJIAN CBT
-                        </span>
-                        <span className="text-xs font-black text-slate-900">
-                          Pilihan Ganda & Uraian / Essay
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-600 mt-1">
-                        Masukkan soal melalui input manual, unggah berkas (Word, Excel, Text, JSON), atau hapus butir soal sesuai kebutuhan kelas.
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                      <span className="px-3 py-1 rounded-xl bg-purple-100 text-[#46178f] font-black text-xs border border-purple-200">
-                        Total: {lmsEditingSoalList.length} Soal
-                      </span>
-                      <span className="px-2.5 py-1 rounded-xl bg-blue-100 text-blue-900 font-extrabold text-[11px] border border-blue-200">
-                        {lmsEditingSoalList.filter((s) => s.tipe === "pilihan_ganda").length} PG
-                      </span>
-                      <span className="px-2.5 py-1 rounded-xl bg-amber-100 text-amber-950 font-extrabold text-[11px] border border-amber-200">
-                        {lmsEditingSoalList.filter((s) => s.tipe === "essay").length} Essay
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Navigation Tabs for Question Operations */}
-                  <div className="flex items-center gap-2 border-b border-slate-200 pb-2 overflow-x-auto">
-                    <button
-                      type="button"
-                      onClick={() => setLmsActiveSoalTab("list")}
-                      className={`px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
-                        lmsActiveSoalTab === "list"
-                          ? "bg-[#46178f] text-white shadow-xs"
-                          : "bg-slate-100 text-slate-700 hover:bg-purple-50"
-                      }`}
-                    >
-                      <Layers className="w-3.5 h-3.5" />
-                      <span>Daftar Soal Aktif ({lmsEditingSoalList.length})</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setLmsActiveSoalTab("input")}
-                      className={`px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
-                        lmsActiveSoalTab === "input"
-                          ? "bg-[#46178f] text-white shadow-xs"
-                          : "bg-slate-100 text-slate-700 hover:bg-purple-50"
-                      }`}
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>+ Form Tambah Soal (PG / Essay)</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setLmsActiveSoalTab("upload")}
-                      className={`px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
-                        lmsActiveSoalTab === "upload"
-                          ? "bg-[#46178f] text-white shadow-xs"
-                          : "bg-slate-100 text-slate-700 hover:bg-purple-50"
-                      }`}
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>Upload / Impor Berkas Soal</span>
-                    </button>
-                  </div>
-
-                  {/* TAB 1: LIST / DAFTAR SOAL & DELETE */}
-                  {lmsActiveSoalTab === "list" && (
-                    <div className="space-y-3">
-                      {/* BAR AKSI UTAMA DAFTAR SOAL: TOMBOL TAMBAH SOAL */}
-                      <div className="p-3 bg-gradient-to-r from-purple-50 via-indigo-50 to-purple-50 rounded-2xl border border-purple-200/90 flex items-center justify-between gap-3 flex-wrap">
-                        <div className="flex items-center gap-2.5">
-                          <span className="w-8 h-8 rounded-xl bg-[#46178f] text-white flex items-center justify-center font-black text-xs shadow-xs">
-                            {lmsEditingSoalList.length}
-                          </span>
-                          <div>
-                            <h5 className="text-xs font-black text-slate-900 leading-none">
-                              Daftar Soal Paket CBT
-                            </h5>
-                            <span className="text-[11px] text-slate-500 font-medium">
-                              {lmsEditingSoalList.filter((s) => s.tipe === "pilihan_ganda").length} PG • {lmsEditingSoalList.filter((s) => s.tipe === "essay").length} Essay
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* TOMBOL TAMBAH SOAL (LANGSUNG DI DAFTAR SOAL) */}
-                        <div className="flex items-center gap-2">
+                      <label className="text-[11px] font-bold text-slate-700 block mb-1.5">
+                        Jenis / Tipe Soal CBT (Tampilan Ujian Siswa Menyesuaikan Tipe):
+                      </label>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                        {soalTypeMeta.map((t) => (
                           <button
+                            key={t.id}
                             type="button"
-                            onClick={() => setIsInlineAddingSoal((prev) => !prev)}
-                            className={`px-3.5 py-2 rounded-xl text-xs font-black shadow-md flex items-center gap-1.5 transition active:scale-95 cursor-pointer ${
-                              isInlineAddingSoal
-                                ? "bg-slate-800 text-white hover:bg-slate-700"
-                                : "bg-gradient-to-r from-[#46178f] to-indigo-700 hover:from-[#3a1377] hover:to-indigo-800 text-white ring-2 ring-purple-300"
+                            onClick={() => setLmsNewSoalType(t.id)}
+                            className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer text-left truncate ${
+                              lmsNewSoalType === t.id
+                                ? "bg-[#0c56c8] text-white border-[#0c56c8] shadow-xs"
+                                : "bg-white text-slate-700 border-slate-200 hover:bg-sky-50"
                             }`}
                           >
-                            <Plus className="w-4 h-4" />
-                            <span>{isInlineAddingSoal ? "Tutup Form Tambah" : "+ TAMBAH SOAL"}</span>
+                            {t.label}
                           </button>
-
-                          <div className="hidden sm:flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setLmsNewSoalType("pilihan_ganda");
-                                setIsInlineAddingSoal(true);
-                              }}
-                              className="px-2.5 py-2 rounded-xl text-[11px] font-black bg-blue-100 hover:bg-blue-200 text-blue-900 border border-blue-200 transition cursor-pointer flex items-center gap-1"
-                              title="Tambah Butir Pilihan Ganda Baru"
-                            >
-                              <Plus className="w-3 h-3" />
-                              <span>PG</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setLmsNewSoalType("essay");
-                                setIsInlineAddingSoal(true);
-                              }}
-                              className="px-2.5 py-2 rounded-xl text-[11px] font-black bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-200 transition cursor-pointer flex items-center gap-1"
-                              title="Tambah Butir Uraian/Essay Baru"
-                            >
-                              <Plus className="w-3 h-3" />
-                              <span>Essay</span>
-                            </button>
-                          </div>
-                        </div>
+                        ))}
                       </div>
+                    </div>
 
-                      {/* FORM INLINE TAMBAH SOAL DI ATAS DAFTAR SOAL */}
-                      {isInlineAddingSoal && (
-                        <div className="p-4 rounded-2xl bg-white border-2 border-[#46178f]/40 shadow-lg space-y-3.5 animate-fadeIn">
-                          <div className="flex items-center justify-between pb-2 border-b border-slate-100 flex-wrap gap-2">
-                            <div className="flex items-center gap-2">
-                              <span className="w-6 h-6 rounded-lg bg-[#46178f] text-white flex items-center justify-center font-black text-xs">
-                                +
-                              </span>
-                              <strong className="text-xs font-black text-slate-900">
-                                Tambah Soal Baru ({lmsNewSoalType === "pilihan_ganda" ? "Pilihan Ganda" : "Uraian / Essay"})
-                              </strong>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <div className="flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200">
-                                <button
-                                  type="button"
-                                  onClick={() => setLmsNewSoalType("pilihan_ganda")}
-                                  className={`px-3 py-1 rounded-lg text-xs font-black transition cursor-pointer ${
-                                    lmsNewSoalType === "pilihan_ganda"
-                                      ? "bg-[#46178f] text-white shadow-2xs"
-                                      : "text-slate-600 hover:text-slate-900"
-                                  }`}
-                                >
-                                  Pilihan Ganda
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setLmsNewSoalType("essay")}
-                                  className={`px-3 py-1 rounded-lg text-xs font-black transition cursor-pointer ${
-                                    lmsNewSoalType === "essay"
-                                      ? "bg-amber-500 text-slate-950 shadow-2xs"
-                                      : "text-slate-600 hover:text-slate-900"
-                                  }`}
-                                >
-                                  Uraian / Essay
-                                </button>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => setIsInlineAddingSoal(false)}
-                                className="text-slate-400 hover:text-slate-600 p-1 text-xs font-bold"
-                              >
-                                ✕
-                              </button>
-                            </div>
-                          </div>
+                    {/* Teks Pertanyaan */}
+                    <div>
+                      <label className="text-xs font-bold text-slate-800 block mb-1">
+                        Teks Pertanyaan / Stimulus Soal:
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={lmsNewQuestion}
+                        onChange={(e) => setLmsNewQuestion(e.target.value)}
+                        placeholder={
+                          lmsNewSoalType === "pilihan_ganda"
+                            ? "Contoh: Iman kepada Allah Swt. adalah keyakinan hati bahwa..."
+                            : lmsNewSoalType === "pilihan_ganda_kompleks"
+                            ? "Contoh: Pilihlah 2 pernyataan yang termasuk adab membaca Al-Qur'an!"
+                            : lmsNewSoalType === "benar_salah"
+                            ? "Contoh: Tayamum dapat menggantikan wudhu apabila tidak ditemukan air yang suci."
+                            : lmsNewSoalType === "menjodohkan"
+                            ? "Contoh: Jodohkan nama malaikat di kolom kiri dengan tugasnya di kolom kanan!"
+                            : lmsNewSoalType === "isian_singkat"
+                            ? "Contoh: Malaikat yang bertugas menyampaikan wahyu adalah..."
+                            : "Contoh: Jelaskan hikmah beriman kepada Hari Akhir bagi perilaku pelajar!"
+                        }
+                        className="w-full p-2.5 rounded-xl border border-slate-300 text-xs bg-white focus:outline-[#0c56c8]"
+                      />
+                    </div>
 
-                          {/* Pertanyaan */}
-                          <div>
-                            <label className="text-xs font-bold text-slate-800 block mb-1">
-                              Teks Pertanyaan Soal:
-                            </label>
-                            <textarea
-                              rows={2}
-                              value={lmsNewQuestion}
-                              onChange={(e) => setLmsNewQuestion(e.target.value)}
-                              placeholder={
-                                lmsNewSoalType === "pilihan_ganda"
-                                  ? "Ketikkan pertanyaan pilihan ganda PAI di sini..."
-                                  : "Ketikkan pertanyaan uraian / essay pemahaman PAI di sini..."
-                              }
-                              className="w-full p-2.5 rounded-xl border border-slate-300 text-xs bg-slate-50 focus:bg-white focus:outline-[#46178f]"
-                            />
-                          </div>
-
-                          {/* Opsi Pilihan Ganda */}
-                          {lmsNewSoalType === "pilihan_ganda" && (
-                            <div className="space-y-2">
-                              <label className="text-xs font-bold text-slate-800 block">
-                                Pilihan Jawaban (Klik tombol 'KUNCI' pada jawaban yang benar):
-                              </label>
-                              {lmsNewOptions.map((opt, idx) => (
-                                <div key={idx} className="flex items-center gap-2">
-                                  <span className="w-6 h-6 rounded-lg bg-slate-200 text-slate-800 text-xs font-black flex items-center justify-center shrink-0">
-                                    {String.fromCharCode(65 + idx)}
-                                  </span>
-                                  <input
-                                    type="text"
-                                    placeholder={`Ketik teks pilihan ${String.fromCharCode(65 + idx)}...`}
-                                    value={opt}
-                                    onChange={(e) => {
-                                      const copy = [...lmsNewOptions];
-                                      copy[idx] = e.target.value;
-                                      setLmsNewOptions(copy);
-                                    }}
-                                    className="flex-1 px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-slate-50 focus:bg-white focus:outline-[#46178f]"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => setLmsNewKey(idx)}
-                                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer border flex items-center gap-1 ${
-                                      lmsNewKey === idx
-                                        ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
-                                        : "bg-slate-100 text-slate-600 border-slate-200 hover:bg-emerald-50"
-                                    }`}
-                                  >
-                                    <Check className="w-3.5 h-3.5" />
-                                    <span>Kunci {String.fromCharCode(65 + idx)}</span>
-                                  </button>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-
-                          {/* Kunci Uraian jika Essay */}
-                          {lmsNewSoalType === "essay" && (
-                            <div className="space-y-2">
-                              <label className="text-xs font-bold text-slate-800 block">
-                                Pedoman Penskoran / Kunci Jawaban Uraian:
-                              </label>
-                              <textarea
-                                rows={2}
-                                value={lmsNewEssayKey}
-                                onChange={(e) => setLmsNewEssayKey(e.target.value)}
-                                placeholder="Uraikan kriteria jawaban yang benar untuk pedoman guru dalam menilai..."
-                                className="w-full p-2.5 rounded-xl border border-slate-300 text-xs bg-slate-50 focus:bg-white focus:outline-[#46178f]"
-                              />
-                            </div>
-                          )}
-
-                          {/* Pembahasan & Bobot */}
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                            <div>
-                              <label className="text-xs font-bold text-slate-700 block mb-1">
-                                Pembahasan / Dalil Naqli (Opsional):
-                              </label>
-                              <input
-                                type="text"
-                                value={lmsNewPembahasan}
-                                onChange={(e) => setLmsNewPembahasan(e.target.value)}
-                                placeholder="Contoh: QS. Al-Baqarah: 183..."
-                                className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-slate-50"
-                              />
-                            </div>
-                            <div>
-                              <label className="text-xs font-bold text-slate-700 block mb-1">
-                                Bobot Nilai Soal (Poin):
-                              </label>
-                              <input
-                                type="number"
-                                min={5}
-                                max={100}
-                                step={5}
-                                value={lmsNewBobot}
-                                onChange={(e) => setLmsNewBobot(Number(e.target.value) || 20)}
-                                className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-slate-50 font-bold"
-                              />
-                            </div>
-                          </div>
-
-                          {/* Action Buttons in Inline Form */}
-                          <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100">
-                            <button
-                              type="button"
-                              onClick={() => setIsInlineAddingSoal(false)}
-                              className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
-                            >
-                              Batal
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleAddLmsSoal}
-                              className="px-5 py-2 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-500 hover:to-teal-600 text-white font-black text-xs rounded-xl shadow-md flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <Plus className="w-4 h-4" />
-                              <span>Simpan ke Daftar Soal</span>
-                            </button>
-                          </div>
+                    {/* Input Khusus Tipe: Pilihan Ganda Tunggal */}
+                    {lmsNewSoalType === "pilihan_ganda" && (
+                      <div className="space-y-2 p-3 rounded-2xl bg-slate-50 border border-slate-200">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-bold text-slate-800">
+                            Pilihan Jawaban (A–D) & Kunci:
+                          </label>
+                          <span className="text-[11px] text-emerald-800 font-bold">
+                            Kunci: Opsi {String.fromCharCode(65 + lmsNewKey)}
+                          </span>
                         </div>
-                      )}
-                      {/* Filter Tipe & Tombol Hapus Semua */}
-                      <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-bold text-slate-600">Filter:</span>
-                          {[
-                            { id: "semua", label: `Semua (${lmsEditingSoalList.length})` },
-                            { id: "pilihan_ganda", label: `Pilihan Ganda (${lmsEditingSoalList.filter((s) => s.tipe === "pilihan_ganda").length})` },
-                            { id: "essay", label: `Uraian / Essay (${lmsEditingSoalList.filter((s) => s.tipe === "essay").length})` }
-                          ].map((f) => (
+                        {lmsNewOptions.map((opt, idx) => (
+                          <div key={idx} className="flex items-center gap-2">
+                            <span className="w-6 h-6 rounded-lg bg-[#0c56c8] text-white text-xs font-black flex items-center justify-center shrink-0">
+                              {String.fromCharCode(65 + idx)}
+                            </span>
+                            <input
+                              type="text"
+                              placeholder={`Ketik pilihan ${String.fromCharCode(65 + idx)}...`}
+                              value={opt}
+                              onChange={(e) => {
+                                const copy = [...lmsNewOptions];
+                                copy[idx] = e.target.value;
+                                setLmsNewOptions(copy);
+                              }}
+                              className="flex-1 px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-white focus:outline-[#0c56c8]"
+                            />
                             <button
-                              key={f.id}
                               type="button"
-                              onClick={() => setLmsFilterSoalType(f.id as any)}
-                              className={`px-3 py-1 rounded-xl font-bold transition cursor-pointer text-xs ${
-                                lmsFilterSoalType === f.id
-                                  ? "bg-slate-900 text-white shadow-2xs"
-                                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                              onClick={() => setLmsNewKey(idx)}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer border flex items-center gap-1 whitespace-nowrap ${
+                                lmsNewKey === idx
+                                  ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                                  : "bg-white text-slate-600 border-slate-200 hover:bg-emerald-50"
                               }`}
                             >
-                              {f.label}
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Kunci</span>
                             </button>
-                          ))}
-                        </div>
-
-                        {lmsEditingSoalList.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={handleClearAllLmsSoal}
-                            className="text-rose-600 hover:text-rose-800 font-bold text-xs flex items-center gap-1 cursor-pointer p-1 rounded-lg hover:bg-rose-50"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Hapus Semua Soal</span>
-                          </button>
-                        )}
-                      </div>
-
-                      {/* List Cards */}
-                      <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
-                        {lmsEditingSoalList
-                          .filter((s) => lmsFilterSoalType === "semua" || s.tipe === lmsFilterSoalType)
-                          .map((soal, idx) => (
-                            <div
-                              key={soal.id || idx}
-                              className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 hover:border-purple-300 transition space-y-2 relative group"
-                            >
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="w-6 h-6 rounded-lg bg-[#46178f] text-white text-xs font-black flex items-center justify-center shrink-0 shadow-2xs">
-                                    {idx + 1}
-                                  </span>
-                                  <span
-                                    className={`px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider ${
-                                      soal.tipe === "pilihan_ganda"
-                                        ? "bg-blue-100 text-blue-900 border border-blue-200"
-                                        : "bg-amber-100 text-amber-950 border border-amber-200"
-                                    }`}
-                                  >
-                                    {soal.tipe === "pilihan_ganda" ? "Pilihan Ganda (PG)" : "Uraian / Essay"}
-                                  </span>
-                                  {soal.bobotNilai && (
-                                    <span className="text-[10px] text-slate-500 font-semibold bg-white px-2 py-0.5 rounded border border-slate-200">
-                                      Bobot: {soal.bobotNilai} Poin
-                                    </span>
-                                  )}
-                                </div>
-
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteLmsSoal(soal.id)}
-                                  className="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition cursor-pointer flex items-center gap-1 text-xs"
-                                  title="Hapus Butir Soal Ini"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5 text-rose-500" />
-                                  <span className="text-[11px] text-rose-600 font-bold hidden sm:inline">Hapus</span>
-                                </button>
-                              </div>
-
-                              <p className="text-xs font-extrabold text-slate-900 pl-8 leading-snug">
-                                {soal.pertanyaan}
-                              </p>
-
-                              {/* Pilihan Ganda Choices */}
-                              {soal.tipe === "pilihan_ganda" && soal.pilihan && (
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pl-8 pt-1">
-                                  {soal.pilihan.map((opt, optIdx) => (
-                                    <div
-                                      key={optIdx}
-                                      className={`p-2 rounded-xl text-xs font-medium border flex items-center gap-2 ${
-                                        optIdx === soal.kunci
-                                          ? "bg-emerald-50 border-emerald-400 text-emerald-950 font-black shadow-xs"
-                                          : "bg-white border-slate-200 text-slate-700"
-                                      }`}
-                                    >
-                                      <span className="font-mono font-black">{String.fromCharCode(65 + optIdx)}.</span>
-                                      <span className="truncate">{opt}</span>
-                                      {optIdx === soal.kunci && (
-                                        <span className="ml-auto text-[9px] font-black text-emerald-800 bg-emerald-200 px-1.5 py-0.5 rounded">
-                                          KUNCI ✓
-                                        </span>
-                                      )}
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-
-                              {/* Essay Answer Key */}
-                              {soal.tipe === "essay" && (
-                                <div className="pl-8 pt-1">
-                                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-1">
-                                    <strong className="block text-[10px] uppercase font-black text-amber-800">
-                                      Kunci Jawaban / Pedoman Penskoran:
-                                    </strong>
-                                    <p className="text-xs leading-relaxed">{soal.kunciEssay || "Belum ada kunci uraian."}</p>
-                                  </div>
-                                </div>
-                              )}
-
-                              {/* Pembahasan / Dalil */}
-                              {soal.pembahasan && (
-                                <div className="pl-8 text-[11px] text-slate-500 italic">
-                                  📖 Pembahasan / Dalil: {soal.pembahasan}
-                                </div>
-                              )}
-                            </div>
-                          ))}
-
-                        {lmsEditingSoalList.length === 0 && (
-                          <div className="text-center py-8 rounded-2xl bg-white border-2 border-dashed border-slate-300 space-y-3">
-                            <p className="text-xs text-slate-500 font-medium">
-                              Belum ada butir soal di dalam paket kelas ini. Tambahkan soal sekarang!
-                            </p>
-                            <div className="flex justify-center gap-2 flex-wrap">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setLmsNewSoalType("pilihan_ganda");
-                                  setIsInlineAddingSoal(true);
-                                }}
-                                className="px-4 py-2 bg-[#46178f] hover:bg-[#381273] text-white text-xs font-black rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer transition"
-                              >
-                                <Plus className="w-4 h-4" />
-                                <span>+ Tambah Soal Pilihan Ganda</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setLmsNewSoalType("essay");
-                                  setIsInlineAddingSoal(true);
-                                }}
-                                className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer transition"
-                              >
-                                <Plus className="w-4 h-4" />
-                                <span>+ Tambah Soal Essay</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setLmsActiveSoalTab("upload")}
-                                className="px-4 py-2 bg-purple-50 hover:bg-purple-100 text-[#46178f] border border-purple-200 text-xs font-bold rounded-xl flex items-center gap-1.5 cursor-pointer transition"
-                              >
-                                <Upload className="w-3.5 h-3.5" />
-                                <span>Upload Berkas Soal</span>
-                              </button>
-                            </div>
                           </div>
-                        )}
+                        ))}
                       </div>
+                    )}
 
-                      {/* BAR AKSI BAWAH: TAMBAH SOAL BARU */}
-                      {lmsEditingSoalList.length > 0 && (
-                        <div className="pt-2 flex items-center justify-between gap-3 flex-wrap border-t border-slate-200">
-                          <span className="text-xs text-slate-500 font-semibold">
-                            Total: {lmsEditingSoalList.length} butir soal tersimpan
+                    {/* Input Khusus Tipe: Pilihan Ganda Kompleks (Multi-Jawaban) */}
+                    {lmsNewSoalType === "pilihan_ganda_kompleks" && (
+                      <div className="space-y-2 p-3 rounded-2xl bg-indigo-50/70 border border-indigo-200">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-bold text-indigo-950">
+                            Opsi PG Kompleks (Centang semua jawaban benar):
+                          </label>
+                          <span className="text-[11px] font-bold text-indigo-800">
+                            Dipilih:{" "}
+                            {lmsNewKompleksKeys.map((k) => String.fromCharCode(65 + k)).join(", ") || "-"}
                           </span>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setLmsNewSoalType("pilihan_ganda");
-                                setIsInlineAddingSoal(true);
-                              }}
-                              className="px-3.5 py-2 bg-[#46178f] hover:bg-[#381273] text-white font-black text-xs rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer transition active:scale-95"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>+ Tambah Soal PG</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setLmsNewSoalType("essay");
-                                setIsInlineAddingSoal(true);
-                              }}
-                              className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer transition active:scale-95"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>+ Tambah Soal Essay</span>
-                            </button>
-                          </div>
                         </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* TAB 2: INPUT MANUAL SOAL (PG / ESSAY) */}
-                  {lmsActiveSoalTab === "input" && (
-                    <div className="p-4 rounded-2xl bg-purple-50/80 border border-purple-200 space-y-3.5">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-purple-200">
-                        <span className="text-xs font-black text-purple-950">
-                          Formulir Tambah Soal Manual ({lmsNewSoalType === "pilihan_ganda" ? "Pilihan Ganda" : "Uraian / Essay"})
-                        </span>
-
-                        {/* Switch Type Buttons */}
-                        <div className="flex items-center gap-1 p-1 rounded-xl bg-purple-100 border border-purple-200">
-                          <button
-                            type="button"
-                            onClick={() => setLmsNewSoalType("pilihan_ganda")}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-black transition cursor-pointer ${
-                              lmsNewSoalType === "pilihan_ganda"
-                                ? "bg-[#46178f] text-white shadow-xs"
-                                : "text-purple-900 hover:bg-purple-200/50"
-                            }`}
-                          >
-                            Pilihan Ganda (PG)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setLmsNewSoalType("essay")}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-black transition cursor-pointer ${
-                              lmsNewSoalType === "essay"
-                                ? "bg-amber-400 text-slate-950 shadow-xs"
-                                : "text-purple-900 hover:bg-purple-200/50"
-                            }`}
-                          >
-                            Uraian / Essay
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Question Text */}
-                      <div>
-                        <label className="text-xs font-bold text-slate-800 block mb-1">
-                          Teks Pertanyaan Soal:
-                        </label>
-                        <textarea
-                          rows={2}
-                          value={lmsNewQuestion}
-                          onChange={(e) => setLmsNewQuestion(e.target.value)}
-                          placeholder={
-                            lmsNewSoalType === "pilihan_ganda"
-                              ? "Contoh: Shalat sunnah yang dikerjakan saat terjadi gerhana bulan adalah..."
-                              : "Contoh: Jelaskan hikmah thaharah bagi kesehatan jasmani dan rohani seorang muslim!"
-                          }
-                          className="w-full p-2.5 rounded-xl border border-slate-300 text-xs bg-white focus:outline-[#46178f]"
-                        />
-                      </div>
-
-                      {/* Mode: Pilihan Ganda Form */}
-                      {lmsNewSoalType === "pilihan_ganda" && (
-                        <div className="space-y-2 p-3.5 rounded-2xl bg-white border border-purple-200">
-                          <div className="flex items-center justify-between">
-                            <label className="text-xs font-bold text-slate-800">
-                              Pilihan Jawaban (A, B, C, D) & Tandai Kunci Jawaban:
-                            </label>
-                            <span className="text-[11px] text-emerald-800 font-black">
-                              Kunci Jawaban: Opsi {String.fromCharCode(65 + lmsNewKey)}
-                            </span>
-                          </div>
-
-                          {lmsNewOptions.map((opt, idx) => (
+                        {lmsNewOptions.map((opt, idx) => {
+                          const checked = lmsNewKompleksKeys.includes(idx);
+                          return (
                             <div key={idx} className="flex items-center gap-2">
-                              <span className="w-6 text-xs font-black text-slate-700">
-                                {String.fromCharCode(65 + idx)}.
+                              <span className="w-6 h-6 rounded-lg bg-indigo-700 text-white text-xs font-black flex items-center justify-center shrink-0">
+                                {String.fromCharCode(65 + idx)}
                               </span>
                               <input
                                 type="text"
-                                placeholder={`Ketik teks pilihan ${String.fromCharCode(65 + idx)}...`}
+                                placeholder={`Ketik pernyataan opsi ${String.fromCharCode(65 + idx)}...`}
                                 value={opt}
                                 onChange={(e) => {
                                   const copy = [...lmsNewOptions];
                                   copy[idx] = e.target.value;
                                   setLmsNewOptions(copy);
                                 }}
-                                className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs bg-slate-50 focus:bg-white focus:outline-[#46178f]"
+                                className="flex-1 px-3 py-1.5 rounded-xl border border-indigo-200 text-xs bg-white focus:outline-indigo-600"
                               />
                               <button
                                 type="button"
-                                onClick={() => setLmsNewKey(idx)}
-                                className={`px-3 py-2 rounded-xl text-xs font-black transition cursor-pointer border flex items-center gap-1 ${
-                                  lmsNewKey === idx
+                                onClick={() =>
+                                  setLmsNewKompleksKeys((prev) =>
+                                    prev.includes(idx) ? prev.filter((k) => k !== idx) : [...prev, idx]
+                                  )
+                                }
+                                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer border flex items-center gap-1 whitespace-nowrap ${
+                                  checked
                                     ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
-                                    : "bg-slate-100 text-slate-600 border-slate-200 hover:bg-emerald-50"
+                                    : "bg-white text-slate-600 border-slate-200 hover:bg-emerald-50"
                                 }`}
                               >
                                 <Check className="w-3.5 h-3.5" />
-                                <span>Kunci</span>
+                                <span>{checked ? "Benar" : "Tandai"}</span>
                               </button>
                             </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Input Khusus Tipe: Benar / Salah */}
+                    {lmsNewSoalType === "benar_salah" && (
+                      <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-2">
+                        <label className="text-xs font-bold text-emerald-950 block">
+                          Kunci Pernyataan:
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          {(["BENAR", "SALAH"] as const).map((val) => (
+                            <button
+                              key={val}
+                              type="button"
+                              onClick={() => setLmsNewBenarSalahKey(val)}
+                              className={`py-2.5 px-3 rounded-xl text-xs font-black border transition cursor-pointer ${
+                                lmsNewBenarSalahKey === val
+                                  ? val === "BENAR"
+                                    ? "bg-emerald-600 text-white border-emerald-700 shadow-xs"
+                                    : "bg-rose-600 text-white border-rose-700 shadow-xs"
+                                  : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                              }`}
+                            >
+                              {val === "BENAR" ? "✓ PERNYATAAN BENAR" : "✕ PERNYATAAN SALAH"}
+                            </button>
                           ))}
                         </div>
-                      )}
+                      </div>
+                    )}
 
-                      {/* Mode: Essay Form */}
-                      {lmsNewSoalType === "essay" && (
-                        <div className="space-y-3 p-3.5 rounded-2xl bg-white border border-amber-200">
-                          <div>
-                            <label className="text-xs font-bold text-slate-800 block mb-1">
-                              Pedoman Penskoran / Kunci Jawaban Uraian:
-                            </label>
-                            <textarea
-                              rows={2}
-                              value={lmsNewEssayKey}
-                              onChange={(e) => setLmsNewEssayKey(e.target.value)}
-                              placeholder="Uraikan kriteria jawaban yang benar untuk pedoman guru dalam menilai..."
-                              className="w-full p-2.5 rounded-xl border border-slate-300 text-xs bg-slate-50 focus:bg-white focus:outline-[#46178f]"
-                            />
-                          </div>
-
-                          <div>
-                            <label className="text-xs font-bold text-slate-800 block mb-1">
-                              Bobot Nilai Maksimal:
-                            </label>
-                            <input
-                              type="number"
-                              min={5}
-                              max={100}
-                              value={lmsNewBobot}
-                              onChange={(e) => setLmsNewBobot(Number(e.target.value))}
-                              className="w-32 px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-slate-50"
-                            />
-                          </div>
+                    {/* Input Khusus Tipe: Menjodohkan */}
+                    {lmsNewSoalType === "menjodohkan" && (
+                      <div className="p-3 rounded-2xl bg-violet-50/70 border border-violet-200 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-bold text-violet-950">
+                            Pasangan Pernyataan (Kiri ↔ Pasangan Kanan):
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLmsNewPasanganJodoh((prev) => [...prev, { left: "", right: "" }])
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-violet-700 text-white text-[11px] font-bold cursor-pointer hover:bg-violet-800"
+                          >
+                            + Baris
+                          </button>
                         </div>
-                      )}
+                        {lmsNewPasanganJodoh.map((pair, pIdx) => (
+                          <div key={pIdx} className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2 items-center">
+                            <input
+                              type="text"
+                              placeholder={`Soal / Konsep ${pIdx + 1}...`}
+                              value={pair.left}
+                              onChange={(e) => {
+                                const copy = [...lmsNewPasanganJodoh];
+                                copy[pIdx] = { ...copy[pIdx], left: e.target.value };
+                                setLmsNewPasanganJodoh(copy);
+                              }}
+                              className="px-3 py-1.5 rounded-xl border border-violet-200 text-xs bg-white"
+                            />
+                            <input
+                              type="text"
+                              placeholder={`Pasangan benar ${pIdx + 1}...`}
+                              value={pair.right}
+                              onChange={(e) => {
+                                const copy = [...lmsNewPasanganJodoh];
+                                copy[pIdx] = { ...copy[pIdx], right: e.target.value };
+                                setLmsNewPasanganJodoh(copy);
+                              }}
+                              className="px-3 py-1.5 rounded-xl border border-violet-200 text-xs bg-white"
+                            />
+                            {lmsNewPasanganJodoh.length > 2 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLmsNewPasanganJodoh((prev) => prev.filter((_, i) => i !== pIdx))
+                                }
+                                className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer"
+                                title="Hapus Baris"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
 
-                      {/* Pembahasan / Dalil */}
+                    {/* Input Khusus Tipe: Isian Singkat */}
+                    {lmsNewSoalType === "isian_singkat" && (
+                      <div className="p-3 rounded-2xl bg-cyan-50/70 border border-cyan-200 space-y-1.5">
+                        <label className="text-xs font-bold text-cyan-950 block">
+                          Kunci Jawaban Isian Singkat (pisahkan alternatif dengan tanda |):
+                        </label>
+                        <input
+                          type="text"
+                          value={lmsNewIsianKey}
+                          onChange={(e) => setLmsNewIsianKey(e.target.value)}
+                          placeholder="Contoh: Jibril | Malaikat Jibril"
+                          className="w-full px-3 py-2 rounded-xl border border-cyan-200 text-xs bg-white focus:outline-cyan-600"
+                        />
+                      </div>
+                    )}
+
+                    {/* Input Khusus Tipe: Esai / Uraian */}
+                    {lmsNewSoalType === "essay" && (
+                      <div className="p-3 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-1.5">
+                        <label className="text-xs font-bold text-amber-950 block">
+                          Pedoman Penskoran / Kunci Jawaban Uraian:
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={lmsNewEssayKey}
+                          onChange={(e) => setLmsNewEssayKey(e.target.value)}
+                          placeholder="Uraikan kriteria jawaban yang benar untuk pedoman penilaian..."
+                          className="w-full p-2.5 rounded-xl border border-amber-200 text-xs bg-white focus:outline-amber-600"
+                        />
+                      </div>
+                    )}
+
+                    {/* Lampiran Visual / Dalil Opsional */}
+                    <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-[11px] font-bold text-slate-700">
+                          Media Pendukung Soal (Gambar Ilustrasi / Ayat Qur&apos;an — Opsional):
+                        </span>
+                        <label className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-[11px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer inline-flex items-center gap-1">
+                          <Upload className="w-3 h-3" />
+                          <span>Upload Gambar</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={handleUploadLmsSoalImage}
+                          />
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={lmsNewGambarUrl}
+                          onChange={(e) => setLmsNewGambarUrl(e.target.value)}
+                          placeholder="URL Gambar atau pilih Upload Gambar di atas..."
+                          className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-white"
+                        />
+                        <input
+                          type="text"
+                          value={lmsNewDalilArab}
+                          onChange={(e) => setLmsNewDalilArab(e.target.value)}
+                          placeholder="Teks Arab / Potongan Ayat (opsional)..."
+                          dir="rtl"
+                          className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-white"
+                        />
+                      </div>
+                      {lmsNewDalilArab.trim() && (
+                        <input
+                          type="text"
+                          value={lmsNewDalilTerjemahan}
+                          onChange={(e) => setLmsNewDalilTerjemahan(e.target.value)}
+                          placeholder="Terjemahan / arti ayat..."
+                          className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-white"
+                        />
+                      )}
+                    </div>
+
+                    {/* Pembahasan & Bobot */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                       <div>
-                        <label className="text-xs font-bold text-slate-800 block mb-1">
-                          Pembahasan & Dalil Naqli (Opsional):
+                        <label className="text-xs font-bold text-slate-700 block mb-1">
+                          Pembahasan / Dalil Naqli (Opsional):
                         </label>
                         <input
                           type="text"
                           value={lmsNewPembahasan}
                           onChange={(e) => setLmsNewPembahasan(e.target.value)}
-                          placeholder="Contoh: HR. Bukhari & Muslim / QS. Al-Baqarah: 222..."
-                          className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white focus:outline-[#46178f]"
+                          placeholder="Contoh: QS. Al-Baqarah: 183..."
+                          className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-white"
                         />
                       </div>
-
-                      <div className="pt-2 flex justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setLmsActiveSoalTab("list")}
-                          className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200"
-                        >
-                          Batal
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleAddLmsSoal}
-                          className="px-5 py-2.5 bg-[#46178f] hover:bg-[#5a2ea6] text-white font-black text-xs rounded-xl shadow-md flex items-center gap-1.5 transition cursor-pointer"
-                        >
-                          <Plus className="w-4 h-4" />
-                          <span>+ Tambahkan Soal ke Paket</span>
-                        </button>
+                      <div>
+                        <label className="text-xs font-bold text-slate-700 block mb-1">
+                          Bobot Nilai Soal (Poin):
+                        </label>
+                        <input
+                          type="number"
+                          min={5}
+                          max={100}
+                          step={5}
+                          value={lmsNewBobot}
+                          onChange={(e) => setLmsNewBobot(Number(e.target.value) || 20)}
+                          className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-white font-bold"
+                        />
                       </div>
                     </div>
-                  )}
+                  </div>
+                );
 
-                  {/* TAB 3: UPLOAD / IMPORT BERKAS SOAL */}
-                  {lmsActiveSoalTab === "upload" && (
-                    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3.5">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200">
-                        <div>
-                          <span className="text-xs font-black text-slate-900 block">
-                            Upload Berkas Soal atau Tempel Naskah
+                return (
+                  <div className="pt-3 border-t border-purple-200 space-y-4">
+                    {/* Section Banner Header */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-gradient-to-r from-sky-50 via-indigo-50 to-purple-50 border border-sky-200">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="px-2.5 py-0.5 rounded-md bg-[#0c56c8] text-white font-black text-[10px] uppercase tracking-wider">
+                            BANK SOAL UJIAN CBT
                           </span>
-                          <p className="text-[11px] text-slate-500">
-                            Mendukung file teks .txt, JSON, CSV, serta salin-tempel dari Word / Excel.
-                          </p>
+                          <span className="text-xs font-black text-slate-900">
+                            6 Tipe Soal Interaktif PAI
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600 mt-1">
+                          Tampilan ujian siswa otomatis menyesuaikan jenis soal: PG, PG Kompleks, Benar/Salah, Menjodohkan, Isian Singkat, maupun Esai.
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                        <span className="px-3 py-1 rounded-xl bg-[#0c56c8] text-white font-black text-xs">
+                          Total: {lmsEditingSoalList.length} Soal
+                        </span>
+                        {soalTypeMeta.map((meta) => {
+                          const cnt = lmsEditingSoalList.filter((s) => s.tipe === meta.id).length;
+                          if (cnt === 0) return null;
+                          return (
+                            <span
+                              key={meta.id}
+                              className={`px-2 py-1 rounded-xl font-bold text-[11px] border ${meta.badge}`}
+                            >
+                              {cnt} {meta.short}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Navigation Tabs for Question Operations */}
+                    <div className="flex items-center gap-2 border-b border-slate-200 pb-2 overflow-x-auto">
+                      <button
+                        type="button"
+                        onClick={() => setLmsActiveSoalTab("list")}
+                        className={`px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                          lmsActiveSoalTab === "list"
+                            ? "bg-[#46178f] text-white shadow-xs"
+                            : "bg-slate-100 text-slate-700 hover:bg-purple-50"
+                        }`}
+                      >
+                        <Layers className="w-3.5 h-3.5" />
+                        <span>Daftar Soal Aktif ({lmsEditingSoalList.length})</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setLmsActiveSoalTab("input")}
+                        className={`px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                          lmsActiveSoalTab === "input"
+                            ? "bg-[#46178f] text-white shadow-xs"
+                            : "bg-slate-100 text-slate-700 hover:bg-purple-50"
+                        }`}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>+ Form Tambah Soal</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setLmsActiveSoalTab("upload")}
+                        className={`px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                          lmsActiveSoalTab === "upload"
+                            ? "bg-[#46178f] text-white shadow-xs"
+                            : "bg-slate-100 text-slate-700 hover:bg-purple-50"
+                        }`}
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Upload / Impor Berkas Soal</span>
+                      </button>
+                    </div>
+
+                    {/* TAB 1: LIST / DAFTAR SOAL & DELETE */}
+                    {lmsActiveSoalTab === "list" && (
+                      <div className="space-y-3">
+                        <div className="p-3 bg-gradient-to-r from-sky-50 via-indigo-50 to-purple-50 rounded-2xl border border-sky-200 flex items-center justify-between gap-3 flex-wrap">
+                          <div className="flex items-center gap-2.5">
+                            <span className="w-8 h-8 rounded-xl bg-[#0c56c8] text-white flex items-center justify-center font-black text-xs shadow-xs">
+                              {lmsEditingSoalList.length}
+                            </span>
+                            <div>
+                              <h5 className="text-xs font-black text-slate-900 leading-none">
+                                Daftar Soal Paket CBT
+                              </h5>
+                              <span className="text-[11px] text-slate-500 font-medium">
+                                Kelola butir soal dari berbagai tipe asesmen
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setIsInlineAddingSoal((prev) => !prev)}
+                              className={`px-3.5 py-2 rounded-xl text-xs font-black shadow-md flex items-center gap-1.5 transition active:scale-95 cursor-pointer ${
+                                isInlineAddingSoal
+                                  ? "bg-slate-800 text-white hover:bg-slate-700"
+                                  : "bg-gradient-to-r from-[#0c56c8] to-indigo-700 text-white"
+                              }`}
+                            >
+                              <Plus className="w-4 h-4" />
+                              <span>{isInlineAddingSoal ? "Tutup Form Tambah" : "+ TAMBAH SOAL"}</span>
+                            </button>
+                          </div>
                         </div>
 
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <label className="px-3.5 py-2 bg-white hover:bg-purple-50 text-[#46178f] border border-purple-300 font-bold text-xs rounded-xl flex items-center gap-1.5 cursor-pointer shadow-2xs">
-                            <FileUp className="w-4 h-4" />
-                            <span>Pilih Berkas Soal</span>
-                            <input
-                              type="file"
-                              accept=".txt,.json,.csv,.doc,.docx"
-                              className="hidden"
-                              onChange={handleFileUploadSoal}
-                            />
-                          </label>
+                        {isInlineAddingSoal && (
+                          <div className="p-4 rounded-2xl bg-white border-2 border-[#0c56c8]/40 shadow-lg space-y-3.5 animate-fadeIn">
+                            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                              <strong className="text-xs font-black text-slate-900">
+                                Tambah Butir Soal Baru (
+                                {soalTypeMeta.find((t) => t.id === lmsNewSoalType)?.label})
+                              </strong>
+                              <button
+                                type="button"
+                                onClick={() => setIsInlineAddingSoal(false)}
+                                className="text-slate-400 hover:text-slate-600 p-1 text-xs font-bold cursor-pointer"
+                              >
+                                ✕
+                              </button>
+                            </div>
 
+                            {renderQuestionEditorFields()}
+
+                            <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100">
+                              <button
+                                type="button"
+                                onClick={() => setIsInlineAddingSoal(false)}
+                                className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleAddLmsSoal}
+                                className="px-5 py-2 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-500 hover:to-teal-600 text-white font-black text-xs rounded-xl shadow-md flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Plus className="w-4 h-4" />
+                                <span>Simpan ke Daftar Soal</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Filter Tipe & Tombol Hapus Semua */}
+                        <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold text-slate-600">Filter:</span>
+                            <button
+                              type="button"
+                              onClick={() => setLmsFilterSoalType("semua")}
+                              className={`px-3 py-1 rounded-xl font-bold transition cursor-pointer text-xs ${
+                                lmsFilterSoalType === "semua"
+                                  ? "bg-slate-900 text-white"
+                                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                              }`}
+                            >
+                              Semua ({lmsEditingSoalList.length})
+                            </button>
+                            {soalTypeMeta.map((t) => {
+                              const count = lmsEditingSoalList.filter((s) => s.tipe === t.id).length;
+                              if (count === 0) return null;
+                              return (
+                                <button
+                                  key={t.id}
+                                  type="button"
+                                  onClick={() => setLmsFilterSoalType(t.id)}
+                                  className={`px-3 py-1 rounded-xl font-bold transition cursor-pointer text-xs ${
+                                    lmsFilterSoalType === t.id
+                                      ? "bg-slate-900 text-white"
+                                      : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                                  }`}
+                                >
+                                  {t.label} ({count})
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {lmsEditingSoalList.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={handleClearAllLmsSoal}
+                              className="text-rose-600 hover:text-rose-800 font-bold text-xs flex items-center gap-1 cursor-pointer p-1 rounded-lg hover:bg-rose-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Hapus Semua Soal</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {/* List Cards */}
+                        <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
+                          {lmsEditingSoalList
+                            .filter((s) => lmsFilterSoalType === "semua" || s.tipe === lmsFilterSoalType)
+                            .map((soal, idx) => {
+                              const typeInfo = soalTypeMeta.find((t) => t.id === soal.tipe) || soalTypeMeta[0];
+                              return (
+                                <div
+                                  key={soal.id || idx}
+                                  className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 hover:border-sky-300 transition space-y-2 relative"
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <span className="w-6 h-6 rounded-lg bg-[#0c56c8] text-white text-xs font-black flex items-center justify-center shrink-0">
+                                        {idx + 1}
+                                      </span>
+                                      <span
+                                        className={`px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider border ${typeInfo.badge}`}
+                                      >
+                                        {typeInfo.label}
+                                      </span>
+                                      {soal.gambarUrl && (
+                                        <span className="text-[10px] text-sky-800 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded font-semibold">
+                                          + Gambar
+                                        </span>
+                                      )}
+                                      {soal.bobotNilai && (
+                                        <span className="text-[10px] text-slate-500 font-semibold bg-white px-2 py-0.5 rounded border border-slate-200">
+                                          Bobot: {soal.bobotNilai} Poin
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteLmsSoal(soal.id)}
+                                      className="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition cursor-pointer flex items-center gap-1 text-xs"
+                                      title="Hapus Butir Soal Ini"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+                                      <span className="text-[11px] text-rose-600 font-bold hidden sm:inline">
+                                        Hapus
+                                      </span>
+                                    </button>
+                                  </div>
+
+                                  <p className="text-xs font-extrabold text-slate-900 pl-8 leading-snug">
+                                    {soal.pertanyaan}
+                                  </p>
+
+                                  {soal.tipe === "pilihan_ganda" && soal.pilihan && (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pl-8 pt-1">
+                                      {soal.pilihan.map((opt, optIdx) => (
+                                        <div
+                                          key={optIdx}
+                                          className={`p-2 rounded-xl text-xs font-medium border flex items-center gap-2 ${
+                                            optIdx === soal.kunci
+                                              ? "bg-emerald-50 border-emerald-400 text-emerald-950 font-black"
+                                              : "bg-white border-slate-200 text-slate-700"
+                                          }`}
+                                        >
+                                          <span className="font-mono font-black">
+                                            {String.fromCharCode(65 + optIdx)}.
+                                          </span>
+                                          <span className="truncate">{opt}</span>
+                                          {optIdx === soal.kunci && (
+                                            <span className="ml-auto text-[9px] font-black text-emerald-800 bg-emerald-200 px-1.5 py-0.5 rounded">
+                                              KUNCI
+                                            </span>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+
+                                  {soal.tipe === "pilihan_ganda_kompleks" && soal.pilihan && (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pl-8 pt-1">
+                                      {soal.pilihan.map((opt, optIdx) => {
+                                        const isKey = soal.kunciKompleks?.includes(optIdx);
+                                        return (
+                                          <div
+                                            key={optIdx}
+                                            className={`p-2 rounded-xl text-xs font-medium border flex items-center gap-2 ${
+                                              isKey
+                                                ? "bg-indigo-50 border-indigo-400 text-indigo-950 font-bold"
+                                                : "bg-white border-slate-200 text-slate-700"
+                                            }`}
+                                          >
+                                            <span className="font-mono font-black">
+                                              {isKey ? "☑" : "☐"} {String.fromCharCode(65 + optIdx)}.
+                                            </span>
+                                            <span className="truncate">{opt}</span>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+
+                                  {soal.tipe === "benar_salah" && (
+                                    <div className="pl-8 pt-1">
+                                      <span
+                                        className={`inline-block px-3 py-1 rounded-lg text-xs font-black border ${
+                                          soal.kunciBenarSalah === "SALAH"
+                                            ? "bg-rose-50 border-rose-300 text-rose-800"
+                                            : "bg-emerald-50 border-emerald-300 text-emerald-800"
+                                        }`}
+                                      >
+                                        Kunci: {soal.kunciBenarSalah || "BENAR"}
+                                      </span>
+                                    </div>
+                                  )}
+
+                                  {soal.tipe === "menjodohkan" && soal.pasanganJodoh && (
+                                    <div className="pl-8 pt-1 space-y-1">
+                                      {soal.pasanganJodoh.map((pair) => (
+                                        <div
+                                          key={pair.id}
+                                          className="flex items-center gap-2 text-xs bg-white border border-violet-200 rounded-xl px-2.5 py-1.5"
+                                        >
+                                          <span className="font-semibold text-slate-800">{pair.kiri}</span>
+                                          <span className="text-violet-600 font-black">↔</span>
+                                          <span className="font-bold text-violet-900">{pair.kanan}</span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+
+                                  {soal.tipe === "isian_singkat" && (
+                                    <div className="pl-8 pt-1">
+                                      <div className="p-2 rounded-xl bg-cyan-50 border border-cyan-200 text-xs text-cyan-950 font-bold">
+                                        Kunci Isian:{" "}
+                                        {Array.isArray(soal.kunciIsian)
+                                          ? soal.kunciIsian.join(" | ")
+                                          : soal.kunciIsian || "-"}
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {soal.tipe === "essay" && (
+                                    <div className="pl-8 pt-1">
+                                      <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-1">
+                                        <strong className="block text-[10px] uppercase font-black text-amber-800">
+                                          Kunci Jawaban / Pedoman Penskoran:
+                                        </strong>
+                                        <p className="text-xs leading-relaxed">
+                                          {soal.kunciEssay || "Belum ada kunci uraian."}
+                                        </p>
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {soal.pembahasan && (
+                                    <div className="pl-8 text-[11px] text-slate-500 italic">
+                                      Pembahasan / Dalil: {soal.pembahasan}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+
+                          {lmsEditingSoalList.length === 0 && (
+                            <div className="text-center py-8 rounded-2xl bg-white border-2 border-dashed border-slate-300 space-y-3">
+                              <p className="text-xs text-slate-500 font-medium">
+                                Belum ada butir soal di dalam paket kelas ini. Tambahkan soal sekarang!
+                              </p>
+                              <div className="flex justify-center gap-2 flex-wrap">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setLmsNewSoalType("pilihan_ganda");
+                                    setIsInlineAddingSoal(true);
+                                  }}
+                                  className="px-4 py-2 bg-[#0c56c8] hover:bg-blue-700 text-white text-xs font-black rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer transition"
+                                >
+                                  <Plus className="w-4 h-4" />
+                                  <span>+ Tambah Soal CBT</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setLmsActiveSoalTab("upload")}
+                                  className="px-4 py-2 bg-purple-50 hover:bg-purple-100 text-[#46178f] border border-purple-200 text-xs font-bold rounded-xl flex items-center gap-1.5 cursor-pointer transition"
+                                >
+                                  <Upload className="w-3.5 h-3.5" />
+                                  <span>Upload Berkas Soal</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* TAB 2: INPUT MANUAL SOAL (6 TIPE) */}
+                    {lmsActiveSoalTab === "input" && (
+                      <div className="p-4 rounded-2xl bg-sky-50/60 border border-sky-200 space-y-3.5">
+                        <div className="pb-2 border-b border-sky-200">
+                          <span className="text-xs font-black text-slate-900">
+                            Formulir Tambah Soal Manual (6 Tipe Soal CBT)
+                          </span>
+                        </div>
+
+                        {renderQuestionEditorFields()}
+
+                        <div className="pt-2 flex justify-end gap-2">
                           <button
                             type="button"
-                            onClick={() => {
-                              setLmsUploadText(`1. Siapakah malaikat yang bertugas meniup sangkakala pada hari kiamat?
+                            onClick={() => setLmsActiveSoalTab("list")}
+                            className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleAddLmsSoal}
+                            className="px-5 py-2.5 bg-[#0c56c8] hover:bg-blue-700 text-white font-black text-xs rounded-xl shadow-md flex items-center gap-1.5 transition cursor-pointer"
+                          >
+                            <Plus className="w-4 h-4" />
+                            <span>+ Tambahkan Soal ke Paket</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* TAB 3: UPLOAD / IMPORT BERKAS SOAL */}
+                    {lmsActiveSoalTab === "upload" && (
+                      <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3.5">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                          <div>
+                            <span className="text-xs font-black text-slate-900 block">
+                              Upload Berkas Soal atau Tempel Naskah
+                            </span>
+                            <p className="text-[11px] text-slate-500">
+                              Mendukung .txt, JSON, CSV — termasuk tag [ESSAY], [BENAR_SALAH], [ISIAN], dan [PG_KOMPLEKS].
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <label className="px-3.5 py-2 bg-white hover:bg-purple-50 text-[#46178f] border border-purple-300 font-bold text-xs rounded-xl flex items-center gap-1.5 cursor-pointer shadow-2xs">
+                              <FileUp className="w-4 h-4" />
+                              <span>Pilih Berkas Soal</span>
+                              <input
+                                type="file"
+                                accept=".txt,.json,.csv,.doc,.docx"
+                                className="hidden"
+                                onChange={handleFileUploadSoal}
+                              />
+                            </label>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLmsUploadText(`1. Siapakah malaikat yang bertugas meniup sangkakala pada hari kiamat?
 A. Malaikat Jibril
 B. Malaikat Mikail
 C. Malaikat Israfil
@@ -4358,67 +5135,68 @@ D. Malaikat Izrail
 Kunci: C
 Pembahasan: QS. Yasin: 51 dan hadis shahih mengenai malaikat Israfil.
 
-2. Hukum thaharah sebelum melaksanakan ibadah shalat fardhu adalah...
-A. Sunnah
-B. Wajib mutlak
-C. Mubah
-D. Makruh
-Kunci: B
-Pembahasan: Suci dari hadas adalah syarat sah shalat.
+[BENAR_SALAH]
+Tayamum merupakan keringanan bersuci menggunakan debu suci ketika tidak ada air.
+Kunci: BENAR
+
+[ISIAN]
+Malaikat yang bertugas menyampaikan wahyu kepada para nabi adalah...
+Kunci: Jibril
 
 [ESSAY]
-1. Uraikan minimal 3 manfaat beriman kepada Hari Pembalasan bagi kehidupan seorang pelajar muslim!
+Uraikan minimal 3 manfaat beriman kepada Hari Pembalasan bagi kehidupan seorang pelajar muslim!
 Kunci: Menumbuhkan integritas, rajin beramal saleh, dan takut berbuat curang atau maksiat.`);
-                              showToast("Contoh format naskah soal berhasil dimuat ke editor!");
-                            }}
-                            className="px-3 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-xs rounded-xl"
+                                showToast("Contoh format naskah soal berhasil dimuat ke editor!");
+                              }}
+                              className="px-3 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-xs rounded-xl cursor-pointer"
+                            >
+                              Isi Contoh Template
+                            </button>
+                          </div>
+                        </div>
+
+                        {lmsUploadedFileName && (
+                          <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800 flex items-center gap-2">
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>Berkas terpilih: {lmsUploadedFileName}</span>
+                          </div>
+                        )}
+
+                        <div>
+                          <label className="text-xs font-bold text-slate-700 block mb-1">
+                            Naskah Soal:
+                          </label>
+                          <textarea
+                            rows={6}
+                            value={lmsUploadText}
+                            onChange={(e) => setLmsUploadText(e.target.value)}
+                            placeholder={`Tempel soal di sini, contoh:\n1. Pertanyaan...\nA. Opsi A\nB. Opsi B\nKunci: A\n\n[BENAR_SALAH]\nPernyataan...\nKunci: BENAR`}
+                            className="w-full p-3 rounded-xl border border-slate-300 text-xs font-mono bg-white focus:outline-[#46178f]"
+                          />
+                        </div>
+
+                        <div className="pt-2 flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setLmsActiveSoalTab("list")}
+                            className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
                           >
-                            Isi Contoh Template
+                            Batal
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleProcessUploadSoal}
+                            className="px-5 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white font-black text-xs rounded-xl shadow-md flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Upload className="w-4 h-4" />
+                            <span>Proses & Impor Semua Soal ke Paket</span>
                           </button>
                         </div>
                       </div>
-
-                      {lmsUploadedFileName && (
-                        <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800 flex items-center gap-2">
-                          <CheckCircle2 className="w-4 h-4" />
-                          <span>Berkas terpilih: {lmsUploadedFileName}</span>
-                        </div>
-                      )}
-
-                      <div>
-                        <label className="text-xs font-bold text-slate-700 block mb-1">
-                          Naskah Soal (Format: Nomor soal, opsi A-D, Kunci: X, atau [ESSAY]):
-                        </label>
-                        <textarea
-                          rows={6}
-                          value={lmsUploadText}
-                          onChange={(e) => setLmsUploadText(e.target.value)}
-                          placeholder={`Tempel soal di sini, contoh format:\n1. Pertanyaan pilihan ganda...\nA. Opsi A\nB. Opsi B\nC. Opsi C\nD. Opsi D\nKunci: A\n\n[ESSAY]\n1. Pertanyaan uraian...\nKunci: Kunci jawaban uraian`}
-                          className="w-full p-3 rounded-xl border border-slate-300 text-xs font-mono bg-white focus:outline-[#46178f]"
-                        />
-                      </div>
-
-                      <div className="pt-2 flex justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setLmsActiveSoalTab("list")}
-                          className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200"
-                        >
-                          Batal
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleProcessUploadSoal}
-                          className="px-5 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white font-black text-xs rounded-xl shadow-md flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Upload className="w-4 h-4" />
-                          <span>Proses & Impor Semua Soal ke Paket</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="pt-2 flex justify-end gap-2 border-t border-slate-100">
                 <button
@@ -4809,53 +5587,88 @@ Kunci: Menumbuhkan integritas, rajin beramal saleh, dan takut berbuat curang ata
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
-                {/* Left: Shared items list */}
-                <div className="lg:col-span-2 space-y-2 max-h-[420px] overflow-y-auto pr-1">
-                  {sharedToSiswaList.map((item) => {
-                    const countSubs = sharedSubmissions.filter((s) => s.sharedMediaId === item.id).length;
-                    const isSelected = (selectedMonitorMediaId || sharedToSiswaList[0]?.id) === item.id;
-
-                    return (
-                      <div
-                        key={item.id}
-                        onClick={() => setSelectedMonitorMediaId(item.id)}
-                        className={`p-3 rounded-2xl border transition cursor-pointer space-y-2 ${
-                          isSelected
-                            ? "bg-emerald-50 border-emerald-400 shadow-xs"
-                            : "bg-slate-50 border-slate-200 hover:border-emerald-300"
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
-                            {item.type === "lms" ? "CBT" : item.type.toUpperCase()} •{" "}
-                            {item.rombelTarget && item.rombelTarget !== "SEMUA"
-                              ? item.rombelTarget
-                              : item.kelasTarget === "SEMUA"
-                              ? "Semua Kls"
-                              : `Kls ${item.kelasTarget}`}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleUnshareFromSiswa(item.id, item.judul);
-                            }}
-                            className="text-rose-500 hover:text-rose-700 p-1 rounded-lg hover:bg-rose-50 cursor-pointer"
-                            title="Hapus dari Dashboard Siswa"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                        <h4 className="text-xs font-black text-slate-900 line-clamp-2">{item.judul}</h4>
-                        <div className="flex items-center justify-between text-[10px] font-bold text-slate-500">
-                          <span>✓ {countSubs} Siswa Mengerjakan</span>
-                          <span>{item.sharedAt}</span>
-                        </div>
-                      </div>
-                    );
-                  })}
+              <div className="space-y-3">
+                {/* Filter Tabs in Monitor Modal */}
+                <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200/80 w-fit">
+                  {(
+                    [
+                      { id: "ALL", label: `Semua (${sharedToSiswaList.length})` },
+                      { id: "video", label: `Video (${sharedVideos.length})` },
+                      { id: "game", label: `Game (${sharedGameItems.length})` },
+                      { id: "lms", label: `Ujian CBT (${sharedCbtItems.length})` }
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => {
+                        setMonitorFilterType(tab.id);
+                        const firstInFilter =
+                          tab.id === "ALL"
+                            ? sharedToSiswaList[0]
+                            : sharedToSiswaList.find((i) => i.type === tab.id);
+                        if (firstInFilter) setSelectedMonitorMediaId(firstInFilter.id);
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                        monitorFilterType === tab.id
+                          ? "bg-white text-slate-900 shadow-xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
                 </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
+                  {/* Left: Shared items list */}
+                  <div className="lg:col-span-2 space-y-2 max-h-[420px] overflow-y-auto pr-1">
+                    {sharedToSiswaList
+                      .filter((item) => monitorFilterType === "ALL" || item.type === monitorFilterType)
+                      .map((item) => {
+                        const countSubs = sharedSubmissions.filter((s) => s.sharedMediaId === item.id).length;
+                        const isSelected = (selectedMonitorMediaId || sharedToSiswaList[0]?.id) === item.id;
+
+                        return (
+                          <div
+                            key={item.id}
+                            onClick={() => setSelectedMonitorMediaId(item.id)}
+                            className={`p-3 rounded-2xl border transition cursor-pointer space-y-2 ${
+                              isSelected
+                                ? "bg-emerald-50 border-emerald-400 shadow-xs"
+                                : "bg-slate-50 border-slate-200 hover:border-emerald-300"
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="text-[11px] font-semibold text-slate-600">
+                                {item.type === "lms" ? "Ujian CBT" : item.type === "video" ? "Video" : "Game"} ·{" "}
+                                {item.rombelTarget && item.rombelTarget !== "SEMUA"
+                                  ? item.rombelTarget
+                                  : item.kelasTarget === "SEMUA"
+                                  ? "Semua Kls"
+                                  : `Kls ${item.kelasTarget}`}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleUnshareFromSiswa(item.id, item.judul);
+                                }}
+                                className="text-rose-500 hover:text-rose-700 p-1 rounded-lg hover:bg-rose-50 cursor-pointer"
+                                title="Hapus dari Dashboard Siswa"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            <h4 className="text-xs font-bold text-slate-900 line-clamp-2">{item.judul}</h4>
+                            <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 tabular-nums">
+                              <span>{countSubs} Siswa Mengerjakan</span>
+                              <span>{item.sharedAt}</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
 
                 {/* Right: Submissions for selected shared item */}
                 <div className="lg:col-span-3 p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3 max-h-[420px] overflow-y-auto">
@@ -4922,6 +5735,7 @@ Kunci: Menumbuhkan integritas, rajin beramal saleh, dan takut berbuat curang ata
                     );
                   })()}
                 </div>
+              </div>
               </div>
             )}
 
