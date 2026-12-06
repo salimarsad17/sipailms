@@ -211,6 +211,14 @@ export default function PenilaianSemesterParalel({
 
   // Quick Inline Table Edit Mode (Enabled by default for maximum speed)
   const [isQuickEditMode, setIsQuickEditMode] = useState<boolean>(true);
+  // Responsive mobile view mode ("cards" vs "table")
+  const [mobileViewMode, setMobileViewMode] = useState<"cards" | "table">("cards");
+  const [expandedMobileCardId, setExpandedMobileCardId] = useState<string | null>(null);
+  const [pendingConfirmAction, setPendingConfirmAction] = useState<{
+    type: "delete" | "reset";
+    id: string;
+    nama: string;
+  } | null>(null);
 
   // Batch Date Setter Modal State
   const [isBatchDateModalOpen, setIsBatchDateModalOpen] = useState<boolean>(false);
@@ -237,6 +245,16 @@ export default function PenilaianSemesterParalel({
   const [uploadRawText, setUploadRawText] = useState<string>("");
   const [uploadParsedList, setUploadParsedList] = useState<NilaiSemesterParalel[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadTargetKelas, setUploadTargetKelas] = useState<string>("Semua");
+  const lastUploadMatrixRef = React.useRef<unknown[][] | null>(null);
+
+  const normalizeNisnMatch = (raw?: string): string => {
+    const digits = (raw || "").replace(/[^0-9]/g, "");
+    return digits ? digits.replace(/^0+/, "") || "0" : (raw || "").trim().toLowerCase();
+  };
+
+  const normalizeNameKey = (raw?: string): string =>
+    (raw || "").trim().toLowerCase().replace(/\s+/g, " ");
 
   // Inline Direct Table Edit Handler
   const handleInlineScoreChange = (
@@ -246,12 +264,12 @@ export default function PenilaianSemesterParalel({
     newVal: number
   ) => {
     const score = isNaN(newVal) ? 0 : Math.min(100, Math.max(0, newVal));
-    const recNisn = (rec.siswaNisn || "").trim();
+    const recNisnKey = normalizeNisnMatch(rec.siswaNisn) || (rec.siswaNisn || "").trim();
     const updatedList = [...nilaiParalelList];
     const existingIdx = updatedList.findIndex(
       (r) =>
         r.id === rec.id ||
-        ((r.siswaNisn || "").trim() === recNisn &&
+        ((normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim()) === recNisnKey &&
           isClassMatch(r.kelasParalel, rec.kelasParalel) &&
           r.semester === rec.semester &&
           r.mapel === rec.mapel)
@@ -356,18 +374,21 @@ export default function PenilaianSemesterParalel({
     setTimeout(() => setToastMessage(null), 4000);
   };
 
-  // Helper to normalize and match class IDs flexibly (e.g. VII-A vs 7A)
+  // Helper to normalize and match class IDs flexibly (e.g. VII-A, Kelas 7 A, 7A -> 7A)
   const normalizeClassId = (rawId?: string): string => {
     if (!rawId) return "";
-    const cleaned = rawId.toUpperCase().trim();
-    if (cleaned.startsWith("VII-")) return "7" + cleaned.replace("VII-", "");
-    if (cleaned.startsWith("VIII-")) return "8" + cleaned.replace("VIII-", "");
-    if (cleaned.startsWith("IX-")) return "9" + cleaned.replace("IX-", "");
-    if (cleaned.startsWith("VII ")) return "7" + cleaned.replace("VII ", "");
-    if (cleaned.startsWith("VIII ")) return "8" + cleaned.replace("VIII ", "");
-    if (cleaned.startsWith("IX ")) return "9" + cleaned.replace("IX ", "");
-    if (cleaned.startsWith("KELAS ")) return cleaned.replace("KELAS ", "").replace("-", "").trim();
-    return cleaned.replace("-", "").replace(/\s+/g, "");
+    let cleaned = rawId
+      .toUpperCase()
+      .trim()
+      .replace(/^(KELAS|ROMBEL|KLS)\s+/i, "");
+    cleaned = cleaned
+      .replace(/\bVIII\b/g, "8")
+      .replace(/^VIII(?=[\s\-._A-Z0-9])/g, "8")
+      .replace(/\bVII\b/g, "7")
+      .replace(/^VII(?=[\s\-._A-Z0-9])/g, "7")
+      .replace(/\bIX\b/g, "9")
+      .replace(/^IX(?=[\s\-._A-Z0-9])/g, "9");
+    return cleaned.replace(/[\s\-._]+/g, "");
   };
 
   const isClassMatch = (classA?: string, classB?: string): boolean => {
@@ -560,7 +581,7 @@ export default function PenilaianSemesterParalel({
     }
   };
 
-  // Sync / generate records from DATA SISWA if needed
+  // Sync / generate records from DATA SISWA while preserving uploaded records
   const activeRecords = useMemo(() => {
     const validClassIds = (classes || []).map((c) => c.id);
     if (validClassIds.length === 0) return [];
@@ -573,9 +594,11 @@ export default function PenilaianSemesterParalel({
       return isClassMatch(st.kelasId, selectedKelasParalel);
     });
 
-    // Merge existing stored records with students from DATA SISWA (excluding deleted)
+    // Include stored records matching semester & mapel (preserving uploaded records even for external/newly imported students)
     let list = nilaiParalelList.filter((r) => {
-      const isRegistered = validClassIds.some((cId) => isClassMatch(r.kelasParalel, cId));
+      const isRegistered =
+        validClassIds.some((cId) => isClassMatch(r.kelasParalel, cId)) ||
+        r.id?.startsWith("nil_upl_");
       if (!isRegistered) return false;
 
       return (
@@ -588,21 +611,23 @@ export default function PenilaianSemesterParalel({
 
     // If some students from DATA SISWA are not in record list, auto-create initial entries unless previously deleted
     matchingStudents.forEach((st, idx) => {
-      const stNisn = (st.nisn || "").trim();
+      const stNisnKey = normalizeNisnMatch(st.nisn) || (st.nisn || "").trim();
       const wasDeleted = nilaiParalelList.some(
         (r) =>
           r.isDeleted &&
-          (r.siswaNisn || "").trim() === stNisn &&
+          (normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim()) === stNisnKey &&
           r.semester === selectedSemester &&
           r.mapel === selectedMapel
       );
       if (wasDeleted) return; // Do NOT resurrect deleted student!
 
-      const exists = list.some((r) => (r.siswaNisn || "").trim() === stNisn);
+      const exists = list.some(
+        (r) => (normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim()) === stNisnKey
+      );
       if (!exists) {
         const baseScore = 78 + ((idx * 3) % 15);
         const newRecord: NilaiSemesterParalel = {
-          id: `nil_${stNisn}_sem${selectedSemester}_${st.kelasId || "VII-A"}`,
+          id: `nil_${st.nisn}_sem${selectedSemester}_${st.kelasId || "VII-A"}`,
           siswaNisn: st.nisn,
           siswaNama: st.nama,
           kelasParalel: st.kelasId || (selectedKelasParalel === "Semua" ? (availableClassesList[0]?.id || "VII-A") : selectedKelasParalel),
@@ -622,15 +647,23 @@ export default function PenilaianSemesterParalel({
       }
     });
 
-    // Ensure dates exist, student names & class match Data Siswa strictly, and deduplicate by (nisn, semester, mapel)
+    // Ensure dates exist, student names & class match Data Siswa, and deduplicate by normalized (nisn, semester, mapel)
     const dedupMap = new Map<string, NilaiSemesterParalel>();
     list.forEach((r) => {
-      const rNisn = (r.siswaNisn || "").trim();
-      const matchSt = students.find((st) => (st.nisn || "").trim() === rNisn);
+      const rNisnKey = normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim();
+      const matchSt = students.find(
+        (st) => (normalizeNisnMatch(st.nisn) || (st.nisn || "").trim()) === rNisnKey
+      );
+      const canonicalClass =
+        availableClassesList.find((c) => isClassMatch(c.id, matchSt?.kelasId || r.kelasParalel))?.id ||
+        matchSt?.kelasId ||
+        r.kelasParalel;
+
       const normalizedRec: NilaiSemesterParalel = {
         ...r,
+        siswaNisn: matchSt ? matchSt.nisn : r.siswaNisn,
         siswaNama: matchSt ? matchSt.nama : r.siswaNama,
-        kelasParalel: matchSt ? (matchSt.kelasId || r.kelasParalel) : r.kelasParalel,
+        kelasParalel: canonicalClass,
         uhList: ensure10Uh(r.uhList),
         tList: ensure5T(r.tList, r.uhList),
         uhDates: ensure10UhDates(r.uhDates),
@@ -638,7 +671,7 @@ export default function PenilaianSemesterParalel({
         ptsDate: r.ptsDate || "2026-10-05",
         pasDate: r.pasDate || "2026-12-15"
       };
-      const key = `${rNisn}::${r.semester}::${r.mapel}`;
+      const key = `${rNisnKey}::${r.semester}::${r.mapel}`;
       dedupMap.set(key, normalizedRec);
     });
     list = Array.from(dedupMap.values());
@@ -649,7 +682,7 @@ export default function PenilaianSemesterParalel({
       list = list.filter(
         (r) =>
           r.siswaNama.toLowerCase().includes(query) ||
-          r.siswaNisn.includes(query) ||
+          r.siswaNisn.toLowerCase().includes(query) ||
           r.kelasParalel.toLowerCase().includes(query)
       );
     }
@@ -664,19 +697,27 @@ export default function PenilaianSemesterParalel({
     if (validClassIds.length === 0) return;
 
     let needsUpdate = false;
-    let updatedList = [...nilaiParalelList];
+    const updatedList = [...nilaiParalelList];
 
     students.forEach((st, idx) => {
       // Must only persist for students in classes registered in Data Kelas
       if (!validClassIds.some((cId) => isClassMatch(st.kelasId, cId))) return;
 
-      const cleanNisn = (st.nisn || "").trim();
+      const stNisnKey = normalizeNisnMatch(st.nisn) || (st.nisn || "").trim();
       const exists = updatedList.some(
-        (r) => !r.isDeleted && r.siswaNisn === cleanNisn && r.semester === selectedSemester && r.mapel === selectedMapel
+        (r) =>
+          !r.isDeleted &&
+          (normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim()) === stNisnKey &&
+          r.semester === selectedSemester &&
+          r.mapel === selectedMapel
       );
       if (!exists) {
         const wasDeleted = updatedList.some(
-          (r) => r.isDeleted && r.siswaNisn === cleanNisn && r.semester === selectedSemester && r.mapel === selectedMapel
+          (r) =>
+            r.isDeleted &&
+            (normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim()) === stNisnKey &&
+            r.semester === selectedSemester &&
+            r.mapel === selectedMapel
         );
         if (!wasDeleted) {
           needsUpdate = true;
@@ -705,7 +746,7 @@ export default function PenilaianSemesterParalel({
     if (needsUpdate) {
       onUpdateNilaiParalelList(updatedList);
     }
-  }, [students, selectedSemester, selectedMapel, classes]);
+  }, [students, selectedSemester, selectedMapel, classes, nilaiParalelList]);
 
   // List of records explicitly deleted for this parallel class & semester
   const deletedRecords = useMemo(() => {
@@ -1113,13 +1154,11 @@ export default function PenilaianSemesterParalel({
     setIsModalOpen(false);
   };
 
-  // Delete Record (Marks as isDeleted so it won't resurrect and updates Supabase auto-sync)
-  const handleDeleteRecord = (id: string, nama: string) => {
-    if (
-      confirm(
-        `Apakah Anda yakin ingin menghapus rekap nilai untuk ${nama}?\n\nData nilai siswa ini akan dihapus dari daftar penilaian dan perubahan otomatis tersimpan ke database Supabase Cloud & database lokal.`
-      )
-    ) {
+  // Execute confirmed delete or reset (no window.confirm)
+  const executeConfirmedAction = () => {
+    if (!pendingConfirmAction) return;
+    const { type, id, nama } = pendingConfirmAction;
+    if (type === "delete") {
       let found = false;
       const updatedList = nilaiParalelList.map((r) => {
         if (
@@ -1144,13 +1183,8 @@ export default function PenilaianSemesterParalel({
 
       onUpdateNilaiParalelList(updatedList);
       showToast(`Data nilai ${nama} berhasil dihapus.`);
-    }
-  };
-
-  // Reset / Kosongkan Nilai ke 0
-  const handleResetRecordScores = (id: string, nama: string) => {
-    if (confirm(`Kosongkan semua nilai UH 1-10, Tugas 1-5, PTS, dan PAS untuk ${nama}?`)) {
-      let updatedList = [...nilaiParalelList];
+    } else if (type === "reset") {
+      const updatedList = [...nilaiParalelList];
       const index = updatedList.findIndex((r) => r.id === id);
       if (index >= 0) {
         updatedList[index] = {
@@ -1175,6 +1209,17 @@ export default function PenilaianSemesterParalel({
       onUpdateNilaiParalelList(updatedList);
       showToast(`Seluruh nilai ${nama} berhasil dikosongkan ke 0.`);
     }
+    setPendingConfirmAction(null);
+  };
+
+  // Delete Record (opens inline confirmation instead of window.confirm)
+  const handleDeleteRecord = (id: string, nama: string) => {
+    setPendingConfirmAction({ type: "delete", id, nama });
+  };
+
+  // Reset / Kosongkan Nilai ke 0 (opens inline confirmation instead of window.confirm)
+  const handleResetRecordScores = (id: string, nama: string) => {
+    setPendingConfirmAction({ type: "reset", id, nama });
   };
 
   // Restore deleted student
@@ -1227,6 +1272,14 @@ export default function PenilaianSemesterParalel({
     return Math.min(100, Math.max(0, Math.round(num)));
   };
 
+  const hasScoreInput = (val: unknown): boolean => {
+    if (val === undefined || val === null) return false;
+    const s = String(val).trim();
+    if (s === "" || s === "-") return false;
+    const num = Number(s.replace(",", "."));
+    return !isNaN(num);
+  };
+
   const cleanUploadedNisn = (raw: unknown): string => {
     return String(raw ?? "")
       .replace(/^="/, "")
@@ -1235,7 +1288,9 @@ export default function PenilaianSemesterParalel({
       .trim();
   };
 
-  const parseParalelMatrixRows = (matrix: unknown[][]) => {
+  const parseParalelMatrixRows = (matrix: unknown[][], targetKelasOverride?: string) => {
+    lastUploadMatrixRef.current = matrix;
+    const effectiveTarget = targetKelasOverride ?? uploadTargetKelas;
     const rows = matrix
       .map((r) => (Array.isArray(r) ? r.map((c) => String(c ?? "").trim()) : []))
       .filter((r) => r.some((c) => c !== ""));
@@ -1259,23 +1314,51 @@ export default function PenilaianSemesterParalel({
 
     for (let i = 0; i < Math.min(rows.length, 15); i++) {
       const lowerRow = rows[i].map((c) => c.toLowerCase().trim());
-      if (lowerRow.some((c) => c.includes("nisn") || c === "nama siswa" || c.includes("uh 1") || c === "uh1")) {
+      const looksLikeHeader = lowerRow.some(
+        (c) =>
+          c.includes("nisn") ||
+          c.includes("nama") ||
+          c.includes("peserta didik") ||
+          /^uh\s*0*1$/i.test(c) ||
+          /^ph\s*0*1$/i.test(c) ||
+          c === "pts" ||
+          c === "uts" ||
+          c === "pas" ||
+          c === "uas"
+      );
+      if (looksLikeHeader) {
         headerIdx = i;
         lowerRow.forEach((cell, idx) => {
           const compact = cell.replace(/\s+/g, "");
           if (cell.includes("nisn") && nisnCol === -1) nisnCol = idx;
-          else if ((cell.includes("nama") || cell === "siswa") && namaCol === -1) namaCol = idx;
-          else if ((cell.includes("kelas") || cell.includes("rombel")) && kelasCol === -1) kelasCol = idx;
-          else if (cell.includes("semester") && semesterCol === -1) semesterCol = idx;
-          else if ((cell.includes("mapel") || cell.includes("mata pelajaran")) && mapelCol === -1) mapelCol = idx;
-          else if (/^uh0*([1-9]|10)$/.test(compact)) {
-            const uIdx = parseInt(compact.replace("uh", ""), 10) - 1;
+          else if (
+            (cell.includes("nama") || cell === "siswa" || cell.includes("peserta didik") || cell === "murid") &&
+            namaCol === -1
+          ) {
+            namaCol = idx;
+          } else if ((cell.includes("kelas") || cell.includes("rombel")) && kelasCol === -1) {
+            kelasCol = idx;
+          } else if (cell.includes("semester") && semesterCol === -1) {
+            semesterCol = idx;
+          } else if ((cell.includes("mapel") || cell.includes("mata pelajaran")) && mapelCol === -1) {
+            mapelCol = idx;
+          } else if (/^(uh|ph)0*([1-9]|10)$/.test(compact) || /^ulangan0*([1-9]|10)$/.test(compact)) {
+            const uIdx = parseInt(compact.replace(/[^0-9]/g, ""), 10) - 1;
             if (uIdx >= 0 && uIdx < 10) uhCols[uIdx] = idx;
           } else if (/^t0*([1-5])$/.test(compact) || /^tugas0*([1-5])$/.test(compact)) {
             const tIdx = parseInt(compact.replace(/[^0-9]/g, ""), 10) - 1;
             if (tIdx >= 0 && tIdx < 5) tCols[tIdx] = idx;
-          } else if (compact === "pts" && ptsCol === -1) ptsCol = idx;
-          else if (compact === "pas" && pasCol === -1) pasCol = idx;
+          } else if (
+            (compact === "pts" || compact === "uts" || cell.includes("tengah semester")) &&
+            ptsCol === -1
+          ) {
+            ptsCol = idx;
+          } else if (
+            (compact === "pas" || compact === "uas" || compact === "sas" || cell.includes("akhir semester")) &&
+            pasCol === -1
+          ) {
+            pasCol = idx;
+          }
         });
         break;
       }
@@ -1290,7 +1373,10 @@ export default function PenilaianSemesterParalel({
       if (
         joined.includes("rekapitulasi penilaian") ||
         joined.includes("kkm acuan") ||
-        joined.includes("rata-rata")
+        joined.includes("rata-rata") ||
+        joined.includes("mengetahui") ||
+        joined.includes("kepala upt") ||
+        joined.startsWith("nip.")
       ) {
         continue;
       }
@@ -1300,10 +1386,7 @@ export default function PenilaianSemesterParalel({
       let rawKelas = "";
       let rowSem: "1" | "2" = selectedSemester;
       let rowMapel = selectedMapel;
-      let uhList = Array(10).fill(80);
-      let tList = Array(5).fill(85);
-      let pts = 80;
-      let pas = 80;
+      let noColOffset = 0;
 
       if (headerIdx >= 0) {
         rawNisn = nisnCol >= 0 ? cleanUploadedNisn(cols[nisnCol]) : "";
@@ -1315,51 +1398,99 @@ export default function PenilaianSemesterParalel({
           else if (semRaw.includes("1") || semRaw.includes("ganjil")) rowSem = "1";
         }
         if (mapelCol >= 0 && cols[mapelCol]) rowMapel = cols[mapelCol].trim();
-
-        uhList = uhCols.map((cIdx) => (cIdx >= 0 ? clampScoreVal(cols[cIdx], 80) : 80));
-        tList = tCols.map((cIdx) => (cIdx >= 0 ? clampScoreVal(cols[cIdx], 85) : 85));
-        pts = ptsCol >= 0 ? clampScoreVal(cols[ptsCol], 80) : 80;
-        pas = pasCol >= 0 ? clampScoreVal(cols[pasCol], 80) : 80;
       } else {
         // Without header: support [NISN, Nama, Kelas, UH1..10, T1..5, PTS, PAS] (optional leading No column)
         const firstDigits = cleanUploadedNisn(cols[0]);
         const hasNoCol = cols.length >= 18 && firstDigits.length <= 3 && cleanUploadedNisn(cols[1]).length >= 4;
-        const offset = hasNoCol ? 1 : 0;
-        rawNisn = cleanUploadedNisn(cols[offset]);
-        rawNama = (cols[offset + 1] || "").trim();
-        rawKelas = (cols[offset + 2] || "").trim();
-        uhList = Array.from({ length: 10 }, (_, idx) => clampScoreVal(cols[offset + 3 + idx], 80));
-        tList = Array.from({ length: 5 }, (_, idx) => clampScoreVal(cols[offset + 13 + idx], 85));
-        pts = clampScoreVal(cols[offset + 18], 80);
-        pas = clampScoreVal(cols[offset + 19], 80);
+        noColOffset = hasNoCol ? 1 : 0;
+        rawNisn = cleanUploadedNisn(cols[noColOffset]);
+        rawNama = (cols[noColOffset + 1] || "").trim();
+        rawKelas = (cols[noColOffset + 2] || "").trim();
       }
 
       if (!rawNisn && !rawNama) continue;
+      if (/^(no|nomor)$/i.test(rawNama) || /^(nama|nama siswa)$/i.test(rawNama)) continue;
 
+      const rawNisnKey = normalizeNisnMatch(rawNisn);
+      const rawNameKey = normalizeNameKey(rawNama);
       const matchedStudent =
-        students.find((s) => cleanUploadedNisn(s.nisn) === rawNisn && rawNisn !== "") ||
-        students.find((s) => s.nama.trim().toLowerCase() === rawNama.toLowerCase());
+        (rawNisnKey !== ""
+          ? students.find((s) => normalizeNisnMatch(s.nisn) === rawNisnKey)
+          : undefined) ||
+        (rawNameKey !== ""
+          ? students.find((s) => normalizeNameKey(s.nama) === rawNameKey)
+          : undefined);
 
-      const finalNisn = matchedStudent?.nisn || rawNisn;
-      const finalNama = matchedStudent?.nama || rawNama;
       const fallbackClass =
-        selectedKelasParalel !== "Semua"
+        effectiveTarget && effectiveTarget !== "Semua"
+          ? effectiveTarget
+          : selectedKelasParalel !== "Semua"
           ? selectedKelasParalel
-          : classes[0]?.id || "VII-A";
-      const finalKelas = matchedStudent?.kelasId || rawKelas || fallbackClass;
+          : availableClassesList[0]?.id || classes[0]?.id || "VII-A";
 
-      if (!finalNisn || !finalNama) continue;
+      const rawOrMatchedClass = matchedStudent?.kelasId || rawKelas || fallbackClass;
+      const canonicalClass =
+        availableClassesList.find((c) => isClassMatch(c.id, rawOrMatchedClass))?.id || rawOrMatchedClass;
+
+      if (
+        effectiveTarget &&
+        effectiveTarget !== "Semua" &&
+        !isClassMatch(canonicalClass, effectiveTarget) &&
+        (rawKelas !== "" || Boolean(matchedStudent?.kelasId))
+      ) {
+        continue;
+      }
+
+      const finalKelas =
+        effectiveTarget && effectiveTarget !== "Semua" && !rawKelas && !matchedStudent?.kelasId
+          ? effectiveTarget
+          : canonicalClass;
+
+      const finalNama = matchedStudent?.nama || rawNama || `Siswa ${rawNisn}`;
+      const synthSlug = `${normalizeClassId(finalKelas)}_${normalizeNameKey(finalNama).replace(/[^a-z0-9]/g, "")}`;
+      const finalNisn = matchedStudent?.nisn || rawNisn || `UPL_${synthSlug}`;
+      const finalNisnKey = normalizeNisnMatch(finalNisn) || finalNisn;
 
       const existingMatch = nilaiParalelList.find(
         (r) =>
-          (cleanUploadedNisn(r.siswaNisn) === cleanUploadedNisn(finalNisn) ||
-            r.siswaNama.trim().toLowerCase() === finalNama.toLowerCase()) &&
+          ((normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim()) === finalNisnKey ||
+            (rawNameKey !== "" && normalizeNameKey(r.siswaNama) === rawNameKey)) &&
           r.semester === rowSem &&
           r.mapel === rowMapel
       );
 
+      const prevUh = ensure10Uh(existingMatch?.uhList);
+      const prevT = ensure5T(existingMatch?.tList, existingMatch?.uhList);
+      const prevPts = existingMatch?.pts ?? 80;
+      const prevPas = existingMatch?.pas ?? 80;
+
+      let uhList: number[];
+      let tList: number[];
+      let pts: number;
+      let pas: number;
+
+      if (headerIdx >= 0) {
+        uhList = uhCols.map((cIdx, idx) =>
+          cIdx >= 0 && hasScoreInput(cols[cIdx]) ? clampScoreVal(cols[cIdx], prevUh[idx]) : prevUh[idx]
+        );
+        tList = tCols.map((cIdx, idx) =>
+          cIdx >= 0 && hasScoreInput(cols[cIdx]) ? clampScoreVal(cols[cIdx], prevT[idx]) : prevT[idx]
+        );
+        pts = ptsCol >= 0 && hasScoreInput(cols[ptsCol]) ? clampScoreVal(cols[ptsCol], prevPts) : prevPts;
+        pas = pasCol >= 0 && hasScoreInput(cols[pasCol]) ? clampScoreVal(cols[pasCol], prevPas) : prevPas;
+      } else {
+        uhList = Array.from({ length: 10 }, (_, idx) =>
+          hasScoreInput(cols[noColOffset + 3 + idx]) ? clampScoreVal(cols[noColOffset + 3 + idx], prevUh[idx]) : prevUh[idx]
+        );
+        tList = Array.from({ length: 5 }, (_, idx) =>
+          hasScoreInput(cols[noColOffset + 13 + idx]) ? clampScoreVal(cols[noColOffset + 13 + idx], prevT[idx]) : prevT[idx]
+        );
+        pts = hasScoreInput(cols[noColOffset + 18]) ? clampScoreVal(cols[noColOffset + 18], prevPts) : prevPts;
+        pas = hasScoreInput(cols[noColOffset + 19]) ? clampScoreVal(cols[noColOffset + 19], prevPas) : prevPas;
+      }
+
       parsed.push({
-        id: existingMatch?.id || `nil_${finalNisn}_sem${rowSem}_${finalKelas}`,
+        id: existingMatch?.id || `nil_upl_${finalNisn}_sem${rowSem}_${finalKelas}`,
         siswaNisn: finalNisn,
         siswaNama: finalNama,
         kelasParalel: finalKelas,
@@ -1379,7 +1510,11 @@ export default function PenilaianSemesterParalel({
     }
 
     if (parsed.length === 0) {
-      setUploadError("Tidak ditemukan baris nilai siswa yang valid. Silakan gunakan Template Excel/CSV yang tersedia.");
+      setUploadError(
+        effectiveTarget && effectiveTarget !== "Semua"
+          ? `Tidak ditemukan baris nilai siswa untuk Kelas ${effectiveTarget}. Pilih "Semua Kelas" atau periksa kolom Kelas pada berkas.`
+          : "Tidak ditemukan baris nilai siswa yang valid. Silakan gunakan Template Excel/CSV yang tersedia."
+      );
       setUploadParsedList([]);
       return;
     }
@@ -1388,14 +1523,14 @@ export default function PenilaianSemesterParalel({
     setUploadParsedList(parsed);
   };
 
-  const parseParalelTextData = (text: string) => {
+  const parseParalelTextData = (text: string, targetKelasOverride?: string) => {
     const lines = text.split(/\r?\n/).filter((l) => l.trim() !== "");
     const matrix = lines.map((line) => {
       if (line.includes("\t")) return line.split("\t");
       if (line.includes(";")) return line.split(";");
       return line.split(",");
     });
-    parseParalelMatrixRows(matrix);
+    parseParalelMatrixRows(matrix, targetKelasOverride);
   };
 
   const handleUploadParalelFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1430,7 +1565,40 @@ export default function PenilaianSemesterParalel({
     e.target.value = "";
   };
 
+  const getTemplateRecordsForTarget = () => {
+    const targetCls = uploadTargetKelas !== "Semua" ? uploadTargetKelas : selectedKelasParalel;
+    if (targetCls === "Semua") return activeRecords;
+
+    const matchingFromRecords = activeRecords.filter((r) => isClassMatch(r.kelasParalel, targetCls));
+    if (matchingFromRecords.length > 0) return matchingFromRecords;
+
+    const matchingFromList = nilaiParalelList.filter(
+      (r) =>
+        !r.isDeleted &&
+        r.semester === selectedSemester &&
+        r.mapel === selectedMapel &&
+        isClassMatch(r.kelasParalel, targetCls)
+    );
+    if (matchingFromList.length > 0) return matchingFromList;
+
+    const matchingStudents = (students || []).filter((st) => isClassMatch(st.kelasId, targetCls));
+    return matchingStudents.map((st) => ({
+      id: `tpl_${st.nisn}`,
+      siswaNisn: st.nisn,
+      siswaNama: st.nama,
+      kelasParalel: st.kelasId || targetCls,
+      semester: selectedSemester,
+      mapel: selectedMapel,
+      uhList: Array(10).fill(80),
+      tList: Array(5).fill(85),
+      pts: 80,
+      pas: 85,
+      kkm: 75,
+    }));
+  };
+
   const handleDownloadTemplateParalelXls = () => {
+    const targetCls = uploadTargetKelas !== "Semua" ? uploadTargetKelas : selectedKelasParalel;
     const headers = [
       "NISN",
       "Nama Siswa",
@@ -1441,9 +1609,10 @@ export default function PenilaianSemesterParalel({
       "PAS"
     ];
 
+    const templateRecs = getTemplateRecordsForTarget();
     const dataRows =
-      activeRecords.length > 0
-        ? activeRecords.map((r) => [
+      templateRecs.length > 0
+        ? templateRecs.map((r) => [
             r.siswaNisn,
             r.siswaNama,
             r.kelasParalel,
@@ -1456,7 +1625,7 @@ export default function PenilaianSemesterParalel({
             [
               "0098765431",
               "Ahmad Fauzi",
-              selectedKelasParalel === "Semua" ? "VII-A" : selectedKelasParalel,
+              targetCls === "Semua" ? availableClassesList[0]?.id || "VII-A" : targetCls,
               85, 86, 84, 88, 87, 85, 84, 86, 88, 89,
               85, 88, 86, 90, 88,
               84,
@@ -1478,32 +1647,34 @@ export default function PenilaianSemesterParalel({
     }
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Template_Nilai_Paralel");
-    XLSX.writeFile(wb, `Template_Upload_Nilai_${selectedKelasParalel}_Sem${selectedSemester}.xlsx`);
-    showToast("Template Excel Penilaian Paralel berhasil diunduh!");
+    XLSX.writeFile(wb, `Template_Upload_Nilai_${targetCls}_Sem${selectedSemester}.xlsx`);
+    showToast(`Template Excel Kelas ${targetCls} berhasil diunduh!`);
   };
 
   const handleDownloadTemplateParalelCsv = () => {
+    const targetCls = uploadTargetKelas !== "Semua" ? uploadTargetKelas : selectedKelasParalel;
     const header =
       "NISN,Nama Siswa,Kelas,UH 1,UH 2,UH 3,UH 4,UH 5,UH 6,UH 7,UH 8,UH 9,UH 10,T 1,T 2,T 3,T 4,T 5,PTS,PAS\n";
+    const templateRecs = getTemplateRecordsForTarget();
     const body =
-      activeRecords.length > 0
-        ? activeRecords
+      templateRecs.length > 0
+        ? templateRecs
             .map(
               (r) =>
                 `="${r.siswaNisn}",${r.siswaNama},${r.kelasParalel},${ensure10Uh(r.uhList).join(",")},${ensure5T(r.tList, r.uhList).join(",")},${r.pts},${r.pas}`
             )
             .join("\n")
-        : `="0098765431",Ahmad Fauzi,${selectedKelasParalel === "Semua" ? "VII-A" : selectedKelasParalel},85,86,84,88,87,85,84,86,88,89,85,88,86,90,88,84,86`;
+        : `="0098765431",Ahmad Fauzi,${targetCls === "Semua" ? availableClassesList[0]?.id || "VII-A" : targetCls},85,86,84,88,87,85,84,86,88,89,85,88,86,90,88,84,86`;
 
     const blob = new Blob(["\uFEFF" + header + body], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `Template_Upload_Nilai_${selectedKelasParalel}_Sem${selectedSemester}.csv`;
+    link.download = `Template_Upload_Nilai_${targetCls}_Sem${selectedSemester}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    showToast("Template CSV Penilaian Paralel berhasil diunduh!");
+    showToast(`Template CSV Kelas ${targetCls} berhasil diunduh!`);
   };
 
   const handleConfirmUploadParalel = () => {
@@ -1511,10 +1682,11 @@ export default function PenilaianSemesterParalel({
 
     const updatedList = [...nilaiParalelList];
     uploadParsedList.forEach((imp) => {
+      const impNisnKey = normalizeNisnMatch(imp.siswaNisn) || (imp.siswaNisn || "").trim();
       const idx = updatedList.findIndex(
         (r) =>
           r.id === imp.id ||
-          (cleanUploadedNisn(r.siswaNisn) === cleanUploadedNisn(imp.siswaNisn) &&
+          ((normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim()) === impNisnKey &&
             r.semester === imp.semester &&
             r.mapel === imp.mapel)
       );
@@ -1527,10 +1699,24 @@ export default function PenilaianSemesterParalel({
 
     onUpdateNilaiParalelList(updatedList);
     const total = uploadParsedList.length;
+    if (uploadTargetKelas && uploadTargetKelas !== "Semua") {
+      setSelectedKelasParalel(uploadTargetKelas);
+    } else if (
+      selectedKelasParalel !== "Semua" &&
+      !uploadParsedList.some((r) => isClassMatch(r.kelasParalel, selectedKelasParalel))
+    ) {
+      setSelectedKelasParalel("Semua");
+    }
+    const firstSem = uploadParsedList[0]?.semester;
+    if (firstSem && uploadParsedList.every((r) => r.semester === firstSem) && firstSem !== selectedSemester) {
+      setSelectedSemester(firstSem);
+    }
+
     setIsUploadNilaiModalOpen(false);
     setUploadRawText("");
     setUploadParsedList([]);
     setUploadError(null);
+    lastUploadMatrixRef.current = null;
     showToast(`Berhasil mengupload & menyimpan ${total} data nilai siswa!`);
   };
 
@@ -1554,7 +1740,7 @@ export default function PenilaianSemesterParalel({
   const handleOpenInNewWindowParalel = () => {
     const printWindow = window.open("", "_blank");
     if (!printWindow) {
-      alert("Pop-up diblokir oleh browser. Mohon izinkan pop-up untuk mencetak dokumen.");
+      showToast("Pop-up diblokir oleh browser. Gunakan tombol Cetak Dokumen langsung.");
       return;
     }
 
@@ -1865,33 +2051,33 @@ export default function PenilaianSemesterParalel({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6 max-w-full overflow-x-hidden">
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed top-5 right-5 z-50 bg-slate-900 text-white text-xs px-4 py-3 rounded-xl shadow-2xl flex items-center gap-3 border border-emerald-500/40 animate-slideDown max-w-md">
+        <div className="fixed top-4 right-4 left-4 sm:left-auto z-50 bg-slate-900 text-white text-xs px-4 py-3 rounded-xl shadow-2xl flex items-center gap-3 border border-emerald-500/40 animate-slideDown sm:max-w-md">
           <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
           <p className="font-semibold">{toastMessage}</p>
         </div>
       )}
 
       {/* Main Feature Banner */}
-      <div className="bg-gradient-to-r from-slate-900 via-emerald-950 to-indigo-950 rounded-2xl p-6 text-white shadow-lg space-y-3 relative overflow-hidden">
+      <div className="bg-gradient-to-r from-slate-900 via-emerald-950 to-indigo-950 rounded-2xl p-4 sm:p-6 text-white shadow-lg space-y-3 relative overflow-hidden">
         <div className="absolute top-0 right-0 w-64 h-64 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none"></div>
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 relative z-10">
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0">
             <span className="text-[10px] font-extrabold uppercase tracking-widest text-emerald-300 bg-emerald-900/60 px-3 py-1 rounded-full border border-emerald-500/30 inline-flex items-center gap-1.5">
-              <Award className="w-3.5 h-3.5 text-amber-400" />
+              <Award className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               Sistem Penilaian Akademik Paralel
             </span>
-            <h2 className="text-xl font-black tracking-tight text-white flex items-center gap-2">
-              Rekapitulasi Nilai Per Kelas Paralel (7A-D, 8A-D, 9A-D)
+            <h2 className="text-lg sm:text-xl font-black tracking-tight text-white flex items-center gap-2">
+              Rekapitulasi Nilai Per Kelas Paralel
             </h2>
             <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
-              Pencatatan nilai terintegrasi dari DATA SISWA. Mendukung 10 Ulangan Harian (UH 1 - 10), 5 Tugas Terstruktur (T 1 - 5), PTS, PAS, Evaluasi KKM (75), serta Ekspor Laporan Lengkap.
+              Pencatatan nilai terintegrasi dari DATA SISWA. Mendukung 10 Ulangan Harian (UH 1 - 10), 5 Tugas Terstruktur (T 1 - 5), PTS, PAS, Evaluasi KKM (75), serta Ekspor &amp; Upload Nilai.
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
             <div className="bg-white/10 backdrop-blur-md px-3.5 py-2 rounded-xl border border-white/10 text-center">
               <span className="block text-[10px] text-slate-300 font-bold uppercase">Batas KKM</span>
               <span className="text-xs font-black text-amber-300">75 (Tuntas)</span>
@@ -1905,46 +2091,48 @@ export default function PenilaianSemesterParalel({
       </div>
 
       {/* Control Panel: Semester Selector & Parallel Class Level Tabs */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-4">
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-3.5 sm:p-5 shadow-sm space-y-4">
         {/* Row 1: Semester Switcher & Mapel Selector */}
-        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 sm:gap-4 border-b border-slate-100 pb-4">
           {/* Semester Selector */}
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-black text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+            <span className="text-xs font-black text-slate-700 uppercase tracking-wider flex items-center gap-1.5 shrink-0">
               <Calendar className="w-4 h-4 text-emerald-700" />
               Pilih Semester:
             </span>
-            <div className="bg-slate-100 p-1 rounded-xl flex items-center gap-1 border border-slate-200">
+            <div className="bg-slate-100 p-1 rounded-xl grid grid-cols-2 sm:inline-flex items-center gap-1 border border-slate-200 w-full sm:w-auto">
               <button
+                type="button"
                 onClick={() => setSelectedSemester("1")}
-                className={`px-4 py-2 rounded-lg text-xs font-extrabold flex items-center gap-2 transition ${
+                className={`px-3 sm:px-4 py-2 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                   selectedSemester === "1"
                     ? "bg-emerald-700 text-white shadow-sm"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                📘 Semester 1 (Ganjil)
+                📘 <span className="truncate">Sem 1 (Ganjil)</span>
               </button>
               <button
+                type="button"
                 onClick={() => setSelectedSemester("2")}
-                className={`px-4 py-2 rounded-lg text-xs font-extrabold flex items-center gap-2 transition ${
+                className={`px-3 sm:px-4 py-2 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                   selectedSemester === "2"
                     ? "bg-emerald-700 text-white shadow-sm"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                📙 Semester 2 (Genap)
+                📙 <span className="truncate">Sem 2 (Genap)</span>
               </button>
             </div>
           </div>
 
           {/* Mapel Dropdown */}
-          <div className="flex items-center gap-2 w-full lg:w-auto">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 w-full lg:w-auto min-w-0">
             <span className="text-xs font-bold text-slate-600 whitespace-nowrap">Mata Pelajaran:</span>
             <select
               value={selectedMapel}
               onChange={(e) => setSelectedMapel(e.target.value)}
-              className="p-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:border-emerald-600 w-full lg:w-64"
+              className="p-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:border-emerald-600 w-full lg:w-64 min-w-0"
             >
               {mapelOptions.map((m) => (
                 <option key={m} value={m}>
@@ -1960,7 +2148,7 @@ export default function PenilaianSemesterParalel({
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider block">
-                Pilih Kelas (Sinkron Data Kelas & Data Siswa):
+                Pilih Kelas (Sinkron Data Kelas &amp; Data Siswa):
               </span>
               <button
                 type="button"
@@ -1990,7 +2178,7 @@ export default function PenilaianSemesterParalel({
               Belum ada kelas yang diinput pada menu <strong>Data Administrasi &rarr; Data Kelas</strong>. Silakan tambahkan kelas terlebih dahulu agar muncul di penilaian.
             </div>
           ) : (
-            <div className={`grid grid-cols-1 ${parallelClassGroups.length === 1 ? 'md:grid-cols-1' : parallelClassGroups.length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-3'} gap-3`}>
+            <div className={`grid grid-cols-1 ${parallelClassGroups.length === 1 ? 'md:grid-cols-1' : parallelClassGroups.length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-3'} gap-2.5 sm:gap-3`}>
               {parallelClassGroups.map((group) => (
                 <div key={group.level} className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 space-y-1.5">
                   <div className="flex items-center justify-between">
@@ -2031,19 +2219,20 @@ export default function PenilaianSemesterParalel({
         </div>
 
         {/* Row 3: Search & Actions Toolbar */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2">
+        <div className="flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3 pt-2">
           {/* Search Bar */}
-          <div className="relative flex-1 max-w-md">
+          <div className="relative w-full xl:max-w-sm">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               placeholder="Cari Siswa (Nama / NISN / Kelas)..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-4 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:outline-none focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600"
+              className="w-full pl-9 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:outline-none focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600"
             />
             {searchQuery && (
               <button
+                type="button"
                 onClick={() => setSearchQuery("")}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs"
               >
@@ -2053,87 +2242,115 @@ export default function PenilaianSemesterParalel({
           </div>
 
           {/* Action Buttons */}
-          <div className="flex items-center gap-2 flex-wrap">
-            <button
-              onClick={() => setIsQuickEditMode(!isQuickEditMode)}
-              className={`px-3 py-2 text-xs font-black rounded-xl transition flex items-center gap-1.5 shadow-sm border ${
-                isQuickEditMode
-                  ? "bg-emerald-600 text-white border-emerald-500 ring-2 ring-emerald-300 animate-pulse"
-                  : "bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300"
-              }`}
-              title="Aktifkan mode ketik nilai langsung di sel tabel tanpa modal"
-            >
-              <Zap className={`w-4 h-4 ${isQuickEditMode ? "text-amber-300" : "text-slate-600"}`} />
-              <span>{isQuickEditMode ? "⚡ Edit Langsung Aktif" : "⚡ Mode Edit Langsung"}</span>
-            </button>
+          <div className="flex flex-wrap items-center gap-2 w-full xl:w-auto xl:justify-end">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 bg-blue-50/90 border border-blue-200 rounded-xl p-1 shadow-xs w-full sm:w-auto">
+              <select
+                value={selectedKelasParalel}
+                onChange={(e) => setSelectedKelasParalel(e.target.value)}
+                aria-label="Pilih Kelas"
+                title="Pilih Kelas untuk tampilan maupun Upload Nilai"
+                className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-white text-xs font-extrabold text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer w-full sm:w-auto min-w-0"
+                id="select-kelas-upload-paralel"
+              >
+                <option value="Semua">Pilih Kelas (Semua)</option>
+                {availableClassesList.map((cls) => (
+                  <option key={cls.id} value={cls.id}>
+                    Kelas {cls.id} ({cls.studentCount})
+                  </option>
+                ))}
+              </select>
 
-            <button
-              onClick={() => setIsBatchScoreModalOpen(true)}
-              className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black rounded-xl transition flex items-center gap-1.5 shadow-sm border border-indigo-500"
-              title="Isi nilai UH1-12, PTS, atau PAS secara masal untuk seluruh siswa di kelas"
-            >
-              <Target className="w-4 h-4 text-amber-300" />
-              <span>🎯 Input Nilai Massal</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setUploadError(null);
+                  setUploadTargetKelas(selectedKelasParalel);
+                  lastUploadMatrixRef.current = null;
+                  setIsUploadNilaiModalOpen(true);
+                }}
+                className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold rounded-lg transition flex items-center justify-center gap-1.5 shadow-xs cursor-pointer w-full sm:w-auto whitespace-nowrap"
+                title="Upload / Impor Nilai dari Excel atau CSV"
+                id="btn-upload-nilai-paralel"
+              >
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+                <span>Upload Nilai</span>
+              </button>
+            </div>
 
-            <button
-              onClick={handleOpenBatchDateModal}
-              className="px-3 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black rounded-xl transition flex items-center gap-1.5 shadow-sm border border-amber-400"
-              title="Atur tanggal pelaksanaan UH1-12, PTS, dan PAS serentak untuk seluruh siswa kelas"
-            >
-              <Calendar className="w-4 h-4 text-slate-900" />
-              <span>📅 Atur Tanggal Evaluasi</span>
-            </button>
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={() => setIsQuickEditMode(!isQuickEditMode)}
+                className={`px-3 py-2 text-xs font-black rounded-xl transition flex items-center justify-center gap-1.5 shadow-sm border cursor-pointer ${
+                  isQuickEditMode
+                    ? "bg-emerald-600 text-white border-emerald-500 ring-2 ring-emerald-300"
+                    : "bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300"
+                }`}
+                title="Aktifkan mode ketik nilai langsung di sel tabel tanpa modal"
+              >
+                <Zap className={`w-4 h-4 shrink-0 ${isQuickEditMode ? "text-amber-300" : "text-slate-600"}`} />
+                <span className="truncate">{isQuickEditMode ? "Edit Langsung" : "Mode Edit"}</span>
+              </button>
 
-            <button
-              onClick={handleOpenAddModal}
-              className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold rounded-xl transition flex items-center gap-1.5 shadow-sm"
-            >
-              <Plus className="w-4 h-4" />
-              <span>+ Tambah Data</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setIsBatchScoreModalOpen(true)}
+                className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black rounded-xl transition flex items-center justify-center gap-1.5 shadow-sm border border-indigo-500 cursor-pointer"
+                title="Isi nilai UH1-10, T1-5, PTS, atau PAS secara masal untuk seluruh siswa di kelas"
+              >
+                <Target className="w-4 h-4 text-amber-300 shrink-0" />
+                <span className="truncate">Nilai Massal</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setUploadError(null);
-                setIsUploadNilaiModalOpen(true);
-              }}
-              className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold rounded-xl transition flex items-center gap-1.5 shadow-sm cursor-pointer"
-              title="Upload / Impor Nilai dari Excel atau CSV"
-              id="btn-upload-nilai-paralel"
-            >
-              <Upload className="w-4 h-4" />
-              <span>Upload Nilai</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => handleOpenBatchDateModal()}
+                className="px-3 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black rounded-xl transition flex items-center justify-center gap-1.5 shadow-sm border border-amber-400 cursor-pointer"
+                title="Atur tanggal pelaksanaan UH1-10, PTS, dan PAS serentak untuk seluruh siswa kelas"
+              >
+                <Calendar className="w-4 h-4 text-slate-900 shrink-0" />
+                <span className="truncate">Tgl Evaluasi</span>
+              </button>
 
-            <button
-              onClick={handleExportExcel}
-              className="px-3.5 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 shadow-sm"
-              title="Unduh Spreadsheet (.csv/.xlsx)"
-            >
-              <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
-              <span>Unduh Excel</span>
-            </button>
+              <button
+                type="button"
+                onClick={handleOpenAddModal}
+                className="px-3 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold rounded-xl transition flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span className="truncate">Tambah Data</span>
+              </button>
 
-            <button
-              onClick={handlePrintPdf}
-              className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-xl border border-slate-200 transition flex items-center gap-1.5"
-              title="Cetak Berkas PDF Laporan Nilai"
-            >
-              <Printer className="w-4 h-4 text-slate-600" />
-              <span>Cetak / PDF</span>
-            </button>
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                className="px-3 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                title="Unduh Spreadsheet (.csv/.xlsx)"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="truncate">Unduh Excel</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePrintPdf}
+                className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-xl border border-slate-200 transition flex items-center justify-center gap-1.5 cursor-pointer"
+                title="Cetak Berkas PDF Laporan Nilai"
+              >
+                <Printer className="w-4 h-4 text-slate-600 shrink-0" />
+                <span className="truncate">Cetak / PDF</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Main Matrix Table */}
+      {/* Main Matrix Table / Responsive Mobile Cards */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
         {/* Table Summary Header */}
-        <div className="p-4 bg-slate-900 text-white flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-slate-800">
-          <div className="flex items-center gap-2">
-            <Layers className="w-4 h-4 text-amber-400" />
+        <div className="p-3.5 sm:p-4 bg-slate-900 text-white flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3 border-b border-slate-800">
+          <div className="flex flex-wrap items-center gap-2">
+            <Layers className="w-4 h-4 text-amber-400 shrink-0" />
             <h3 className="text-xs font-extrabold uppercase tracking-wide">
               Matriks Penilaian Kelas {selectedKelasParalel} – Semester {selectedSemester}
             </h3>
@@ -2142,17 +2359,41 @@ export default function PenilaianSemesterParalel({
             </span>
           </div>
 
-          {/* Color Legend */}
-          <div className="flex items-center gap-3 text-[10px] font-bold">
-            <span className="text-slate-300">Keterangan Warna Nilai:</span>
-            <span className="flex items-center gap-1 text-white bg-slate-800 px-2 py-0.5 rounded border border-slate-700">
-              <span className="w-2 h-2 rounded-full bg-slate-900 border border-white"></span>
-              Nilai ≥ 75 (Hitam / Tuntas)
-            </span>
-            <span className="flex items-center gap-1 text-red-400 bg-red-950/60 px-2 py-0.5 rounded border border-red-800/50">
-              <span className="w-2 h-2 rounded-full bg-red-500"></span>
-              Nilai &lt; 75 (Merah / Remedial)
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2 w-full lg:w-auto">
+            {/* Mobile view switcher (<md) */}
+            <div className="flex md:hidden items-center bg-slate-800 p-0.5 rounded-lg border border-slate-700">
+              <button
+                type="button"
+                onClick={() => setMobileViewMode("cards")}
+                className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition ${
+                  mobileViewMode === "cards" ? "bg-emerald-600 text-white" : "text-slate-300"
+                }`}
+              >
+                Tampilan Kartu
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileViewMode("table")}
+                className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition ${
+                  mobileViewMode === "table" ? "bg-emerald-600 text-white" : "text-slate-300"
+                }`}
+              >
+                Tampilan Tabel
+              </button>
+            </div>
+
+            {/* Color Legend */}
+            <div className="flex flex-wrap items-center gap-2 text-[10px] font-bold">
+              <span className="text-slate-300 hidden sm:inline">Keterangan Nilai:</span>
+              <span className="flex items-center gap-1 text-white bg-slate-800 px-2 py-0.5 rounded border border-slate-700">
+                <span className="w-2 h-2 rounded-full bg-slate-900 border border-white"></span>
+                ≥ 75 (Tuntas)
+              </span>
+              <span className="flex items-center gap-1 text-red-400 bg-red-950/60 px-2 py-0.5 rounded border border-red-800/50">
+                <span className="w-2 h-2 rounded-full bg-red-500"></span>
+                &lt; 75 (Remedial)
+              </span>
+            </div>
           </div>
         </div>
 
@@ -2181,8 +2422,209 @@ export default function PenilaianSemesterParalel({
           </div>
         )}
 
+        {/* Mobile Grade Cards (<md when mobileViewMode === "cards") */}
+        {mobileViewMode === "cards" && (
+          <div className="md:hidden divide-y divide-slate-200">
+            {activeRecords.length === 0 ? (
+              <div className="py-10 px-4 text-center text-slate-400 font-semibold space-y-1">
+                <Info className="w-8 h-8 mx-auto text-slate-300" />
+                <p className="text-xs">Belum ada data nilai untuk Kelas {selectedKelasParalel} Semester {selectedSemester}.</p>
+                <p className="text-[11px]">Gunakan tombol <strong>Upload Nilai</strong> atau <strong>Tambah Data</strong>.</p>
+              </div>
+            ) : (
+              activeRecords.map((rec, index) => {
+                const safeUhList = ensure10Uh(rec.uhList);
+                const safeTList = ensure5T(rec.tList, rec.uhList);
+                const rerataFormatif = computeRerataFormatif(safeUhList, safeTList);
+                const nilaiAkhir = computeNilaiAkhir(rerataFormatif, rec.pts, rec.pas);
+                const kkmVal = rec.kkm || 75;
+                const isTuntas = nilaiAkhir >= kkmVal;
+                const isExpanded = expandedMobileCardId === rec.id;
+
+                return (
+                  <div key={`mcard-${rec.id}`} className="p-3.5 space-y-3 bg-white">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] font-black text-slate-400">#{index + 1}</span>
+                          <h4 className="text-sm font-extrabold text-slate-900 truncate">{rec.siswaNama}</h4>
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-emerald-50 text-emerald-800 border border-emerald-200">
+                            {rec.kelasParalel}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-400 font-mono mt-0.5">
+                          NISN: {rec.siswaNisn} • {rec.mapel}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {isTuntas ? (
+                          <span className="text-[9px] font-black uppercase text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full border border-emerald-300">
+                            ✓ Tuntas
+                          </span>
+                        ) : (
+                          <span className="text-[9px] font-black uppercase text-red-800 bg-red-100 px-2 py-0.5 rounded-full border border-red-300">
+                            ⚠ Remedial
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Key Scores Summary Grid */}
+                    <div className="grid grid-cols-4 gap-1.5 text-center bg-slate-50 p-2 rounded-xl border border-slate-200/70">
+                      <div>
+                        <span className="block text-[9px] font-bold text-slate-500">Formatif</span>
+                        <span className={`text-xs font-black ${getScoreTextStyle(rerataFormatif, kkmVal)}`}>{rerataFormatif}</span>
+                      </div>
+                      <div>
+                        <span className="block text-[9px] font-bold text-slate-500">PTS</span>
+                        {isQuickEditMode ? (
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            value={rec.pts}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => handleInlineScoreChange(rec, "pts", 0, e.target.value === "" ? 0 : Number(e.target.value))}
+                            className="w-12 p-0.5 text-center text-xs font-extrabold rounded border border-amber-300 bg-white mt-0.5"
+                          />
+                        ) : (
+                          <span className={`text-xs font-black ${getScoreTextStyle(rec.pts, kkmVal)}`}>{rec.pts}</span>
+                        )}
+                      </div>
+                      <div>
+                        <span className="block text-[9px] font-bold text-slate-500">PAS</span>
+                        {isQuickEditMode ? (
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            value={rec.pas}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => handleInlineScoreChange(rec, "pas", 0, e.target.value === "" ? 0 : Number(e.target.value))}
+                            className="w-12 p-0.5 text-center text-xs font-extrabold rounded border border-amber-300 bg-white mt-0.5"
+                          />
+                        ) : (
+                          <span className={`text-xs font-black ${getScoreTextStyle(rec.pas, kkmVal)}`}>{rec.pas}</span>
+                        )}
+                      </div>
+                      <div className="bg-white rounded-lg py-0.5 border border-slate-200">
+                        <span className="block text-[9px] font-bold text-slate-500">Akhir</span>
+                        <span className={`text-xs font-black ${getScoreTextStyle(nilaiAkhir, kkmVal)}`}>{nilaiAkhir}</span>
+                      </div>
+                    </div>
+
+                    {/* Expandable UH 1-10 & Tugas 1-5 */}
+                    {isExpanded && (
+                      <div className="space-y-2.5 pt-1">
+                        <div>
+                          <span className="text-[10px] font-extrabold text-emerald-800 uppercase block mb-1">
+                            Ulangan Harian (UH 1–10)
+                          </span>
+                          <div className="grid grid-cols-5 gap-1.5">
+                            {safeUhList.map((sc, sIdx) => (
+                              <div key={`muh-${sIdx}`} className="bg-emerald-50/60 border border-emerald-200/70 rounded-lg p-1 text-center">
+                                <span className="block text-[9px] font-bold text-emerald-900">UH{sIdx + 1}</span>
+                                {isQuickEditMode ? (
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max="100"
+                                    value={sc}
+                                    onFocus={(e) => e.target.select()}
+                                    onChange={(e) =>
+                                      handleInlineScoreChange(rec, "uh", sIdx, e.target.value === "" ? 0 : Number(e.target.value))
+                                    }
+                                    className="w-full text-center text-xs font-extrabold bg-white border border-emerald-300 rounded mt-0.5 py-0.5"
+                                  />
+                                ) : (
+                                  <span className={`text-xs font-extrabold ${getScoreTextStyle(sc, kkmVal)}`}>{sc}</span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-extrabold text-sky-800 uppercase block mb-1">
+                            Tugas Terstruktur (T 1–5)
+                          </span>
+                          <div className="grid grid-cols-5 gap-1.5">
+                            {safeTList.map((sc, tIdx) => (
+                              <div key={`mt-${tIdx}`} className="bg-sky-50/70 border border-sky-200/70 rounded-lg p-1 text-center">
+                                <span className="block text-[9px] font-bold text-sky-900">T{tIdx + 1}</span>
+                                {isQuickEditMode ? (
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max="100"
+                                    value={sc}
+                                    onFocus={(e) => e.target.select()}
+                                    onChange={(e) =>
+                                      handleInlineScoreChange(rec, "t", tIdx, e.target.value === "" ? 0 : Number(e.target.value))
+                                    }
+                                    className="w-full text-center text-xs font-extrabold bg-white border border-sky-300 rounded mt-0.5 py-0.5"
+                                  />
+                                ) : (
+                                  <span className={`text-xs font-extrabold ${getScoreTextStyle(sc, kkmVal)}`}>{sc}</span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Card Footer Actions */}
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedMobileCardId(isExpanded ? null : rec.id)}
+                        className="text-[11px] font-bold text-blue-700 hover:text-blue-800 bg-blue-50 px-2.5 py-1 rounded-lg border border-blue-200"
+                      >
+                        {isExpanded ? "Sembunyikan Detail UH & T" : "Detail UH 1–10 & T 1–5"}
+                      </button>
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditModal(rec)}
+                          className="p-1.5 text-slate-600 hover:text-emerald-700 bg-slate-100 hover:bg-emerald-50 rounded-lg transition"
+                          title="Edit Data Nilai"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleResetRecordScores(rec.id, rec.siswaNama)}
+                          className="p-1.5 text-slate-500 hover:text-amber-600 bg-slate-100 hover:bg-amber-50 rounded-lg transition"
+                          title="Kosongkan Semua Nilai ke 0"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteRecord(rec.id, rec.siswaNama)}
+                          className="p-1.5 text-slate-500 hover:text-red-600 bg-slate-100 hover:bg-red-50 rounded-lg transition"
+                          title="Hapus Rekap Nilai"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* Horizontal scroll hint on small screens when table is shown */}
+        <div className={`${mobileViewMode === "cards" ? "hidden md:hidden" : "flex md:hidden"} items-center justify-center bg-slate-50 text-slate-500 text-[10px] font-semibold py-1.5 px-3 border-b border-slate-200`}>
+          ← Geser tabel ke samping untuk melihat semua kolom UH 1–10, Tugas, PTS &amp; PAS →
+        </div>
+
         {/* Table Content */}
-        <div className="overflow-x-auto">
+        <div className={`overflow-x-auto ${mobileViewMode === "cards" ? "hidden md:block" : "block"}`}>
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               {/* Header Row 1 */}
@@ -2190,7 +2632,7 @@ export default function PenilaianSemesterParalel({
                 <th className="p-2.5 border-r border-slate-200 text-center w-10" rowSpan={2}>
                   No
                 </th>
-                <th className="p-2.5 border-r border-slate-200 min-w-[160px]" rowSpan={2}>
+                <th className="p-2.5 border-r border-slate-200 min-w-[160px] md:sticky md:left-0 bg-slate-100 z-10" rowSpan={2}>
                   Nama Siswa
                 </th>
                 <th className="p-2.5 border-r border-slate-200 text-center w-16" rowSpan={2}>
@@ -2342,7 +2784,7 @@ export default function PenilaianSemesterParalel({
                       </td>
 
                       {/* Nama Siswa */}
-                      <td className="p-2 border-r border-slate-200 font-bold text-slate-900">
+                      <td className="p-2 border-r border-slate-200 font-bold text-slate-900 md:sticky md:left-0 bg-white z-10">
                         <div className="truncate max-w-[180px]" title={rec.siswaNama}>
                           {rec.siswaNama}
                         </div>
@@ -3896,18 +4338,65 @@ export default function PenilaianSemesterParalel({
         </div>
       )}
 
+      {/* Inline Confirmation Modal (Delete / Reset) */}
+      {pendingConfirmAction && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className={`p-2.5 rounded-xl shrink-0 ${
+                pendingConfirmAction.type === "delete" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"
+              }`}>
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-black text-slate-900">
+                  {pendingConfirmAction.type === "delete"
+                    ? "Hapus Data Penilaian Siswa?"
+                    : "Kosongkan Semua Nilai ke 0?"}
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {pendingConfirmAction.type === "delete"
+                    ? `Data nilai milik "${pendingConfirmAction.nama}" pada Kelas ${selectedKelasParalel} Semester ${selectedSemester} akan dihapus dari daftar aktif (dapat dipulihkan kembali).`
+                    : `Seluruh skor UH 1–10, Tugas 1–5, PTS, dan PAS milik "${pendingConfirmAction.nama}" akan direset menjadi 0.`}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setPendingConfirmAction(null)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={executeConfirmedAction}
+                className={`px-4 py-2 text-white text-xs font-extrabold rounded-xl transition cursor-pointer shadow-sm ${
+                  pendingConfirmAction.type === "delete"
+                    ? "bg-red-600 hover:bg-red-700"
+                    : "bg-amber-600 hover:bg-amber-700"
+                }`}
+              >
+                {pendingConfirmAction.type === "delete" ? "Ya, Hapus Data" : "Ya, Reset ke 0"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Upload & Import Nilai Paralel Modal */}
       {isUploadNilaiModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 animate-fadeIn">
-          <div className="bg-white rounded-2xl max-w-3xl w-full p-4 sm:p-6 shadow-2xl space-y-4 text-left border border-slate-200 max-h-[90vh] flex flex-col">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3 shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 bg-blue-100 text-blue-700 rounded-xl">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4 animate-fadeIn">
+          <div className="bg-white rounded-2xl max-w-3xl w-full p-4 sm:p-6 shadow-2xl space-y-4 text-left border border-slate-200 max-h-[92dvh] flex flex-col">
+            <div className="flex items-start sm:items-center justify-between gap-2 border-b border-slate-100 pb-3 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-2 bg-blue-100 text-blue-700 rounded-xl shrink-0">
                   <Upload className="w-5 h-5" />
                 </div>
-                <div>
-                  <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                    Upload & Impor Nilai Semester ({selectedKelasParalel} • Semester {selectedSemester})
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900 leading-snug">
+                    Upload &amp; Impor Nilai Semester ({uploadTargetKelas === "Semua" ? "Semua Kelas" : `Kelas ${uploadTargetKelas}`} • Sem {selectedSemester})
                   </h3>
                   <p className="text-[11px] sm:text-xs text-slate-500 font-medium">
                     Unggah file Excel (.xlsx/.xls), CSV, atau tempel data nilai UH 1–10, Tugas 1–5, PTS, dan PAS
@@ -3921,14 +4410,50 @@ export default function PenilaianSemesterParalel({
                   setUploadRawText("");
                   setUploadParsedList([]);
                   setUploadError(null);
+                  lastUploadMatrixRef.current = null;
                 }}
-                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 transition"
+                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 transition shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <div className="space-y-4 overflow-y-auto pr-1 flex-1 text-xs">
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <label
+                    htmlFor="modal-pilih-kelas-paralel"
+                    className="block font-extrabold text-slate-800 text-xs"
+                  >
+                    Pilih Kelas Target Upload Nilai
+                  </label>
+                  <p className="text-[11px] text-slate-500">
+                    Tentukan kelas agar template dan baris nilai tanpa kolom Kelas otomatis masuk ke kelas tersebut.
+                  </p>
+                </div>
+                <select
+                  id="modal-pilih-kelas-paralel"
+                  value={uploadTargetKelas}
+                  onChange={(e) => {
+                    const nextKelas = e.target.value;
+                    setUploadTargetKelas(nextKelas);
+                    if (lastUploadMatrixRef.current) {
+                      parseParalelMatrixRows(lastUploadMatrixRef.current, nextKelas);
+                    } else if (uploadRawText.trim() && !uploadRawText.startsWith("File Excel:")) {
+                      parseParalelTextData(uploadRawText, nextKelas);
+                    }
+                  }}
+                  className="px-3 py-2 rounded-xl border border-blue-300 bg-white text-xs font-extrabold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer w-full sm:w-auto min-w-0 shrink-0"
+                >
+                  <option value="Semua">Semua Kelas (Sesuai Kolom / Data Siswa)</option>
+                  {availableClassesList.map((cls) => (
+                    <option key={cls.id} value={cls.id}>
+                      Kelas {cls.id} ({cls.studentCount} Siswa)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div className="p-3.5 bg-blue-50/70 border border-blue-200/70 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-1">
                   <span className="font-bold text-blue-950 flex items-center gap-1.5">

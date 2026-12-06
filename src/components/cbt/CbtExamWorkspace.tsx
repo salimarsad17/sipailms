@@ -551,13 +551,13 @@ export default function CbtExamWorkspace({
                   {q.quranArabic && (
                     <div className="p-4 rounded-2xl bg-[#f5f9ff] border border-blue-200/80 space-y-1.5">
                       <p
-                        className="font-arabic text-2xl sm:text-3xl text-right text-[#0A2C6E] leading-loose"
+                        className="font-arabic text-2xl sm:text-3xl text-right text-[#0A2C6E] leading-loose whitespace-pre-wrap"
                         dir="rtl"
                       >
                         {q.quranArabic}
                       </p>
                       {q.quranTranslation && (
-                        <p className="text-xs italic text-slate-600 leading-relaxed">
+                        <p className="text-xs italic text-slate-600 leading-relaxed whitespace-pre-wrap">
                           "{q.quranTranslation}"
                         </p>
                       )}
@@ -573,7 +573,7 @@ export default function CbtExamWorkspace({
                             {q.tableData.headers.map((h, hi) => (
                               <th
                                 key={hi}
-                                className="px-3.5 py-2.5 text-left font-bold border-b border-blue-200"
+                                className="px-3.5 py-2.5 text-left font-bold border-b border-blue-200 whitespace-pre-wrap"
                               >
                                 {h}
                               </th>
@@ -584,7 +584,7 @@ export default function CbtExamWorkspace({
                           {q.tableData.rows.map((row, ri) => (
                             <tr key={ri} className="bg-white">
                               {row.map((cell, ci) => (
-                                <td key={ci} className="px-3.5 py-2 text-slate-700">
+                                <td key={ci} className="px-3.5 py-2 text-slate-700 whitespace-pre-wrap align-top">
                                   {cell}
                                 </td>
                               ))}
@@ -646,6 +646,7 @@ export default function CbtExamWorkspace({
                         <div className="space-y-2.5 pt-1">
                           {(q.options || []).map((opt) => {
                             const selected = curAns.value === opt.key;
+                            const isMultiline = opt.text.includes("\n") || opt.text.length > 90;
                             return (
                               <button
                                 key={opt.key}
@@ -653,7 +654,9 @@ export default function CbtExamWorkspace({
                                 onClick={() =>
                                   onAnswerChange(q.id, { value: opt.key })
                                 }
-                                className={`w-full text-left px-3 py-2.5 rounded-full border flex items-center gap-3.5 transition-all cursor-pointer group ${
+                                className={`w-full text-left px-3 py-2.5 ${
+                                  isMultiline ? "rounded-2xl items-start" : "rounded-full items-center"
+                                } border flex gap-3.5 transition-all cursor-pointer group ${
                                   selected
                                     ? "bg-[#e8f2ff] border-[#0E57D5] text-[#072B70] font-bold shadow-xs ring-2 ring-[#1670F2]/25"
                                     : "bg-[#f8fbff] hover:bg-[#eff6ff] border-slate-200/90 hover:border-blue-300 text-slate-800 font-medium"
@@ -668,7 +671,7 @@ export default function CbtExamWorkspace({
                                 >
                                   {opt.key}
                                 </span>
-                                <span className="text-sm sm:text-[15px] leading-snug flex-1">
+                                <span className="text-sm sm:text-[15px] leading-snug flex-1 whitespace-pre-wrap">
                                   {opt.text}
                                 </span>
                                 {selected && (
@@ -722,7 +725,7 @@ export default function CbtExamWorkspace({
                                 >
                                   {selected ? <Check className="w-4 h-4" /> : opt.key}
                                 </span>
-                                <span className="text-sm sm:text-[15px] leading-snug flex-1">
+                                <span className="text-sm sm:text-[15px] leading-snug flex-1 whitespace-pre-wrap">
                                   {opt.text}
                                 </span>
                               </button>

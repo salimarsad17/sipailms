@@ -40,11 +40,18 @@ export interface CbtDocumentParseResult {
   extractedText: string;
   questions: ParsedCbtQuestionDraft[];
   warnings: string[];
+  richContext?: ParseRichContext;
 }
 
 export interface ParseRichContext {
   images?: Map<string, string>;
   tables?: Map<string, QuestionTableData>;
+}
+
+function isSchoolHeaderLine(line: string): boolean {
+  return /^(PEMERINTAH|DINAS|UPT\s+SMP|SMP\s+NEGERI|MADRASAH|KEMENTERIAN|PENILAIAN|ULANGAN|ASESMEN|UJIAN|MATA\s+PELAJARAN|KELAS|SEMESTER|TAHUN\s+PELAJARAN|HARI\s*\/?\s*TANGGAL|ALOKASI\s+WAKTU|WAKTU|PETUNJUK\s+UMUM)/i.test(
+    line.trim()
+  );
 }
 
 const VALID_QUESTION_TYPES: QuestionType[] = [
@@ -171,13 +178,18 @@ function expandInlineOptionLine(line: string): string[] {
   if (/^\[\[.*\]\]$/.test(trimmed)) return [trimmed];
 
   // Check if line contains multiple option tokens separated by whitespace or tabs
-  // e.g. "A. Teks 1   B. Teks 2" or "(A) Teks 1  (B) Teks 2" or "a) Teks 1  b) Teks 2"
+  // e.g. "A. Teks 1   B. Teks 2", "(A) Teks 1 (B) Teks 2", or "a) Teks 1  b) Teks 2"
   const optionStartRegex = /^(?:[A-Ea-e][\.\)]|\([A-Ea-e]\))\s+/;
   if (optionStartRegex.test(trimmed)) {
     const parts = trimmed
       .split(/\s{2,}(?=(?:[A-Ea-e][\.\)]|\([A-Ea-e]\))\s+)/)
       .flatMap((part) =>
         part.split(/\t+(?=(?:[A-Ea-e][\.\)]|\([A-Ea-e]\))\s+)/)
+      )
+      .flatMap((part) =>
+        /^\([A-Ea-e]\)/.test(part)
+          ? part.split(/\s+(?=\([B-Eb-e]\)\s+)/)
+          : [part]
       )
       .map((p) => p.trim())
       .filter(Boolean);
@@ -226,8 +238,19 @@ function isWholeElementMarkedBoldOrCorrect(el: Element): boolean {
 function classifyWordTable(
   rows: string[][],
   activeSectionType: QuestionType | null
-): "question_bank" | "answer_key" | "matching" | "stimulus" {
+): "question_bank" | "answer_key" | "matching" | "kop_header" | "stimulus" {
   if (rows.length === 0) return "stimulus";
+  const allJoined = rows.map((r) => r.join(" ")).join(" ").toUpperCase();
+  if (
+    rows.length <= 8 &&
+    /(PEMERINTAH\s+KABUPATEN|DINAS\s+PENDIDIKAN|NAMA\s+SEKOLAH|MATA\s+PELAJARAN|TAHUN\s+PELAJARAN|ALOKASI\s+WAKTU)/.test(
+      allJoined
+    ) &&
+    !/(PERTANYAAN|KUNCI|OPSI\s*A)/.test(allJoined)
+  ) {
+    return "kop_header";
+  }
+
   const header = rows[0].map((c) => c.trim().toLowerCase());
   const joinedHeader = header.join(" | ");
 
@@ -358,7 +381,10 @@ function extractLinesAndRichContextFromHtml(html: string): {
       const rawRows: string[][] = trs
         .map((tr) =>
           Array.from(tr.children).map((cell) =>
-            getCleanNodeText(cell).replace(/\s*\n\s*/g, " ").trim()
+            getCleanNodeText(cell)
+              .replace(/[ \t]+/g, " ")
+              .replace(/\n{3,}/g, "\n\n")
+              .trim()
           )
         )
         .filter((row) => row.some((c) => c.length > 0));
@@ -366,6 +392,9 @@ function extractLinesAndRichContextFromHtml(html: string): {
       if (rawRows.length === 0) return;
 
       const kind = classifyWordTable(rawRows, activeSectionType);
+      if (kind === "kop_header") {
+        return;
+      }
       if (kind === "question_bank") {
         const headers = rawRows[0].map((h) => h.trim().toLowerCase());
         const findCol = (re: RegExp) => headers.findIndex((h) => re.test(h));
@@ -531,6 +560,7 @@ async function extractDocxFile(file: File): Promise<CbtDocumentParseResult> {
     extractedText: stripInternalHintTagsForDisplay(extractedText),
     questions,
     warnings,
+    richContext,
   };
 }
 
@@ -566,6 +596,7 @@ async function extractLegacyDocFile(file: File): Promise<CbtDocumentParseResult>
       extractedText: stripInternalHintTagsForDisplay(extractedText),
       questions,
       warnings,
+      richContext,
     };
   }
 
@@ -660,29 +691,61 @@ async function extractPdfFile(file: File): Promise<CbtDocumentParseResult> {
     // Sort top-to-bottom (higher Y is higher on PDF page)
     buckets.sort((a, b) => b.y - a.y);
 
-    const pageLines = buckets.map((bucket) => {
-      bucket.chunks.sort((a, b) => a.x - b.x);
-      let line = "";
-      let prevEndX: number | null = null;
-      for (const ch of bucket.chunks) {
-        if (prevEndX !== null) {
-          const gap = ch.x - prevEndX;
-          if (gap > 16) {
-            line += "   "; // preserve multi-column separation so options split cleanly!
-          } else if (gap > 1.5 && !line.endsWith(" ") && !ch.str.startsWith(" ")) {
-            line += " ";
-          }
-        }
-        line += ch.str;
-        prevEndX = ch.x + ch.width;
-      }
-      return line.trim();
-    });
+    const pageLines: string[] = [];
+    let prevBucketY: number | null = null;
+    for (const bucket of buckets) {
+      const joinedBucketStr = bucket.chunks.map((c) => c.str).join("");
+      const hasArabicChars = /[\u0600-\u06FF]/.test(joinedBucketStr);
+      const hasLatinWords = /[A-Za-z]{2,}/.test(joinedBucketStr);
+      const isPureArabicRow = hasArabicChars && !hasLatinWords;
 
-    pageTexts.push(pageLines.filter(Boolean).join("\n"));
+      let line = "";
+      if (isPureArabicRow) {
+        bucket.chunks.sort((a, b) => b.x - a.x);
+        let prevLeftX: number | null = null;
+        for (const ch of bucket.chunks) {
+          if (prevLeftX !== null) {
+            const gap = prevLeftX - (ch.x + ch.width);
+            if (gap > 1.5 && !line.endsWith(" ") && !ch.str.startsWith(" ")) {
+              line += " ";
+            }
+          }
+          line += ch.str;
+          prevLeftX = ch.x;
+        }
+      } else {
+        bucket.chunks.sort((a, b) => a.x - b.x);
+        let prevEndX: number | null = null;
+        for (const ch of bucket.chunks) {
+          if (prevEndX !== null) {
+            const gap = ch.x - prevEndX;
+            const trimmedChunk = ch.str.trim();
+            const isOptionPrefix = /^(?:[A-Ea-e][\.\)]|\([A-Ea-e]\))(?:\s|$)/.test(trimmedChunk);
+            if (gap > 16 || (isOptionPrefix && gap > 8)) {
+              line += "   ";
+            } else if (gap > 1.5 && !line.endsWith(" ") && !ch.str.startsWith(" ")) {
+              line += " ";
+            }
+          }
+          line += ch.str;
+          prevEndX = ch.x + ch.width;
+        }
+      }
+
+      const trimmedLine = line.trim();
+      if (!trimmedLine) continue;
+
+      if (prevBucketY !== null && prevBucketY - bucket.y > 22 && pageLines.length > 0) {
+        pageLines.push("");
+      }
+      pageLines.push(trimmedLine);
+      prevBucketY = bucket.y;
+    }
+
+    pageTexts.push(pageLines.join("\n"));
   }
 
-  const extractedText = pageTexts.filter(Boolean).join("\n");
+  const extractedText = pageTexts.filter(Boolean).join("\n\n");
   if (!extractedText.trim()) {
     warnings.push(
       "File PDF tidak mengandung teks terdeteksi (kemungkinan hasil scan gambar). Konversi PDF berbasis teks atau file Word (.docx) agar soal dapat dibaca otomatis."
@@ -947,6 +1010,7 @@ export function parseCbtQuestionText(
     difficulty?: DifficultyLevel;
     imageUrl?: string;
     tableData?: QuestionTableData;
+    lastSubNumber?: number;
   }
 
   const rawDrafts: MutableDraft[] = [];
@@ -954,12 +1018,33 @@ export function parseCbtQuestionText(
   let activeSectionType: QuestionType | null = null;
   let lastAddedOptionIndex = -1;
   let inAnswerKeySection = false;
-  const trailingAnswerKeys = new Map<number, string>();
+  const trailingAnswerKeys = new Map<number, string[]>();
+
+  // Stimulus buffer before next numbered question (e.g. image/table placed right above Q1/Qn)
+  let pendingImageUrl: string | undefined;
+  let pendingTableData: QuestionTableData | undefined;
+  let pendingArabicLines: string[] = [];
+  let seenAnyQuestionOrSection = false;
+
+  const consumePendingIntoCurrent = (draft: MutableDraft) => {
+    if (pendingImageUrl && !draft.imageUrl) {
+      draft.imageUrl = pendingImageUrl;
+    }
+    if (pendingTableData && !draft.tableData) {
+      draft.tableData = pendingTableData;
+    }
+    if (pendingArabicLines.length > 0) {
+      draft.arabicLines.unshift(...pendingArabicLines);
+    }
+    pendingImageUrl = undefined;
+    pendingTableData = undefined;
+    pendingArabicLines = [];
+  };
 
   const flush = () => {
     if (!current) return;
     if (
-      current.questionLines.length > 0 ||
+      current.questionLines.some((l) => l.trim().length > 0) ||
       current.arabicLines.length > 0 ||
       current.options.length > 0 ||
       current.matchingPairs.length > 0
@@ -981,7 +1066,9 @@ export function parseCbtQuestionText(
         options: [],
         boldHintKeys: [],
         matchingPairs: [],
+        lastSubNumber: 0,
       };
+      consumePendingIntoCurrent(current);
     }
     return current;
   };
@@ -1009,28 +1096,54 @@ export function parseCbtQuestionText(
   };
 
   for (const rawLine of lines) {
-    let line = rawLine.trim();
-    if (!line) continue;
+    const line = rawLine.trim();
+    if (!line) {
+      if (
+        current &&
+        current.options.length === 0 &&
+        current.questionLines.length > 0 &&
+        current.questionLines[current.questionLines.length - 1] !== ""
+      ) {
+        current.questionLines.push("");
+      }
+      continue;
+    }
 
     // Check internal image / table tokens first
     if (/^\[\[IMG_TOKEN_\d+\]\]$/.test(line)) {
       const imgData = richContext?.images?.get(line);
-      if (imgData && current) {
-        current.imageUrl = current.imageUrl || imgData;
+      if (imgData) {
+        if (current) {
+          current.imageUrl = current.imageUrl || imgData;
+        } else {
+          pendingImageUrl = imgData;
+        }
       }
       continue;
     }
 
     if (/^\[\[TABLE_TOKEN_\d+\]\]$/.test(line)) {
       const tbl = richContext?.tables?.get(line);
-      if (tbl && current) {
-        current.tableData = current.tableData || tbl;
+      if (tbl) {
+        if (current) {
+          if (!current.tableData) {
+            current.tableData = tbl;
+          } else {
+            // Preserve extra table content as formatted rows instead of dropping it
+            const hdr = tbl.headers.join(" | ");
+            if (hdr.trim()) current.questionLines.push(hdr);
+            tbl.rows.forEach((r) => current?.questionLines.push(r.join(" | ")));
+          }
+        } else {
+          pendingTableData = tbl;
+        }
       }
       continue;
     }
 
     const jodohTokenMatch = line.match(/^\[\[JODOH_PAIR:\s*(.*?)\s*=>\s*(.*?)\]\]$/);
     if (jodohTokenMatch) {
+      seenAnyQuestionOrSection = true;
       const target = ensureCurrent(rawDrafts.length + 1, "menjodohkan");
       target.explicitType = "menjodohkan";
       target.matchingPairs.push({
@@ -1048,6 +1161,9 @@ export function parseCbtQuestionText(
     if (isAnswerKeySectionHeader(line)) {
       flush();
       inAnswerKeySection = true;
+      pendingImageUrl = undefined;
+      pendingTableData = undefined;
+      pendingArabicLines = [];
       continue;
     }
 
@@ -1060,55 +1176,93 @@ export function parseCbtQuestionText(
         const qNum = parseInt(match[1], 10);
         const ans = match[2].trim();
         if (qNum > 0 && ans) {
-          trailingAnswerKeys.set(qNum, ans);
+          const list = trailingAnswerKeys.get(qNum) || [];
+          list.push(ans);
+          trailingAnswerKeys.set(qNum, list);
           matchedAny = true;
         }
       }
       if (!matchedAny) {
         const single = line.match(/^(\d+)\s*[\.\):\-]\s*(.+)$/);
         if (single) {
-          trailingAnswerKeys.set(parseInt(single[1], 10), single[2].trim());
+          const qNum = parseInt(single[1], 10);
+          const list = trailingAnswerKeys.get(qNum) || [];
+          list.push(single[2].trim());
+          trailingAnswerKeys.set(qNum, list);
         }
       }
       continue;
     }
 
-    // Section heading detection (when not mid-question with options)
+    // Section heading detection
     const sectionDetected = detectSectionTypeHeader(line);
     if (sectionDetected) {
       flush();
       activeSectionType = sectionDetected;
+      seenAnyQuestionOrSection = true;
+      pendingImageUrl = undefined;
+      pendingTableData = undefined;
+      pendingArabicLines = [];
       continue;
     }
 
-    // Explicit tag or numbered question detection
+    // Explicit tag or numbered question detection (e.g., "1. ...", "1) ...", "(1) ...")
     const { tagType, cleaned } = parseTagFromLine(line);
-    const numMatch = cleaned.match(/^(?:(?:NO|SOAL)\.?\s*)?(\d{1,3})\s*[\.\)]\s*(.*)$/i);
+    const numMatch = cleaned.match(/^(?:(?:NO|SOAL)\.?\s*)?(?:\((\d{1,3})\)|(\d{1,3})\s*[\.\)])\s*(.*)$/i);
 
     if (tagType || numMatch) {
-      const numVal = numMatch ? parseInt(numMatch[1], 10) : undefined;
-      const bodyAfterNum = numMatch ? numMatch[2].trim() : cleaned;
+      const rawNumStr = numMatch ? (numMatch[1] || numMatch[2]) : undefined;
+      const numVal = rawNumStr ? parseInt(rawNumStr, 10) : undefined;
+      const bodyAfterNum = numMatch ? (numMatch[3] || "").trim() : cleaned;
 
-      // Avoid breaking numbered steps INSIDE a current question if a tag isn't present and num <= 5
-      // ONLY when the previous line ends with ":" or "perhatikan pernyataan berikut"
-      const lastQLine = current?.questionLines[current.questionLines.length - 1] || "";
-      const looksLikeSubStatementList =
+      // Avoid breaking numbered sub-statements INSIDE a current question (e.g., 1. ..., 2. ..., 3. ..., 4. ... before A./B./C./D.)
+      const nonEmptyQLines = (current?.questionLines || []).filter((l) => l.trim().length > 0);
+      const lastQLine = nonEmptyQLines[nonEmptyQLines.length - 1] || "";
+      const hasSubListCue =
+        /:\s*$/.test(lastQLine) ||
+        /(perhatikan|simak|bacalah|berikut|di\s+bawah\s+ini|pernyataan|data|ciri|langkah|tabel|contoh|hikmah|akhlak|sifat)[^?]*[.!:]?\s*$/i.test(
+          lastQLine
+        );
+      const continuingSubList =
         !tagType &&
         current &&
         current.options.length === 0 &&
         !current.rawKey &&
         numVal !== undefined &&
-        numVal <= 5 &&
-        (/:\s*$/.test(lastQLine) || /pernyataan\s+berikut/i.test(lastQLine)) &&
+        (current.lastSubNumber || 0) > 0 &&
+        numVal === (current.lastSubNumber || 0) + 1 &&
+        numVal <= 8;
+
+      const startingSubList =
+        !tagType &&
+        current &&
+        current.options.length === 0 &&
+        !current.rawKey &&
+        numVal !== undefined &&
+        numVal === 1 &&
+        nonEmptyQLines.length > 0 &&
+        (hasSubListCue || !/^\s*$/.test(lastQLine)) &&
         numVal !== (current.numberHint || 0) + 1;
 
-      if (looksLikeSubStatementList && current) {
+      const midSubItemWithCue =
+        !tagType &&
+        current &&
+        current.options.length === 0 &&
+        !current.rawKey &&
+        numVal !== undefined &&
+        numVal <= 6 &&
+        hasSubListCue &&
+        numVal !== (current.numberHint || 0) + 1;
+
+      if ((continuingSubList || startingSubList || midSubItemWithCue) && current && numVal !== undefined) {
         current.questionLines.push(cleaned);
+        current.lastSubNumber = numVal;
         lastAddedOptionIndex = -1;
         continue;
       }
 
       flush();
+      seenAnyQuestionOrSection = true;
       current = {
         numberHint: numVal ?? rawDrafts.length + 1,
         explicitType: tagType,
@@ -1118,22 +1272,26 @@ export function parseCbtQuestionText(
         options: [],
         boldHintKeys: [],
         matchingPairs: [],
+        lastSubNumber: 0,
       };
+      consumePendingIntoCurrent(current);
       lastAddedOptionIndex = -1;
       continue;
     }
 
-    // Lines after a question has started
+    // Lines before any question has started
     if (!current) {
-      // Skip common exam paper header lines (e.g., "PEMERINTAH KABUPATEN...", "MATA PELAJARAN : PAI")
-      if (
-        /^(PEMERINTAH|DINAS|UPT\s+SMP|SMP\s+NEGERI|PENILAIAN|ULANGAN|ASESMEN|MATA\s+PELAJARAN|KELAS|SEMESTER|TAHUN\s+PELAJARAN|HARI|WAKTU|PETUNJUK)/i.test(
-          line
-        )
-      ) {
+      // School Kop / letterhead resets pre-question logo image/table buffer
+      if (isSchoolHeaderLine(line)) {
+        if (!seenAnyQuestionOrSection) {
+          pendingImageUrl = undefined;
+          pendingTableData = undefined;
+        }
         continue;
       }
-      // If Arabic text appears right before a numbered question, ignore or start only if tagged
+      if (isMostlyArabicLine(line)) {
+        pendingArabicLines.push(line);
+      }
       continue;
     }
 
@@ -1206,7 +1364,7 @@ export function parseCbtQuestionText(
     }
 
     // Multiple Choice Options: A. ..., a) ..., (A) ...
-    const optMatch = line.match(/^(?:\(([A-Ea-e])\)|([A-Ea-e])[\.\)])\s*(.+)$/);
+    const optMatch = line.match(/^(?:\(([A-Ea-e])\)\s*|([A-Ea-e])[\.\)]\s+)(.+)$/);
     if (optMatch) {
       const key = (optMatch[1] || optMatch[2]).toUpperCase();
       let text = optMatch[3].trim();
@@ -1225,7 +1383,6 @@ export function parseCbtQuestionText(
         current.boldHintKeys.push(key);
       }
 
-      // Replace if duplicate key or push new option
       const existingIdx = current.options.findIndex((o) => o.key === key);
       if (existingIdx >= 0) {
         current.options[existingIdx] = { key, text };
@@ -1251,8 +1408,9 @@ export function parseCbtQuestionText(
       !upper.startsWith("PEMBAHASAN:") &&
       !upper.startsWith("KUNCI:")
     ) {
+      const sep = /^(\d+[\.\)]|[-•*])\s+/.test(line) ? "\n" : " ";
       current.options[lastAddedOptionIndex].text =
-        `${current.options[lastAddedOptionIndex].text} ${line}`.trim();
+        `${current.options[lastAddedOptionIndex].text}${sep}${line}`.trim();
     } else {
       current.questionLines.push(line);
     }
@@ -1260,12 +1418,17 @@ export function parseCbtQuestionText(
 
   flush();
 
-  // Map end-of-document answer keys onto parsed questions
+  // Map end-of-document answer keys onto parsed questions cleanly (preserving multi-section keys)
   if (trailingAnswerKeys.size > 0) {
+    const keyCursor = new Map<number, number>();
     rawDrafts.forEach((d, idx) => {
       const num = d.numberHint ?? idx + 1;
-      if (!d.rawKey && trailingAnswerKeys.has(num)) {
-        d.rawKey = trailingAnswerKeys.get(num);
+      const list = trailingAnswerKeys.get(num);
+      if (!d.rawKey && list && list.length > 0) {
+        const cursor = keyCursor.get(num) || 0;
+        const val = list[Math.min(cursor, list.length - 1)];
+        keyCursor.set(num, cursor + 1);
+        d.rawKey = val;
       }
     });
   }
@@ -1275,10 +1438,13 @@ export function parseCbtQuestionText(
     .map((d, idx): ParsedCbtQuestionDraft | null => {
       const qText = d.questionLines
         .join("\n")
+        .replace(/\n{3,}/g, "\n\n")
         .replace(/\s*\[\[BOLD_OPTION\]\]\s*/g, "")
         .trim();
-      const quranArabic = d.arabicLines.join(" ").trim() || undefined;
-      if (!qText && !quranArabic && d.matchingPairs.length === 0) return null;
+      const quranArabic = d.arabicLines.join("\n").trim() || undefined;
+      if (!qText && !quranArabic && d.matchingPairs.length === 0 && !d.imageUrl && !d.tableData) {
+        return null;
+      }
 
       const finalQuestionText =
         qText ||
@@ -1360,17 +1526,24 @@ export function parseCbtQuestionText(
         const bsKey: "BENAR" | "SALAH" =
           keyUpper.includes("SALAH") ||
           keyUpper === "S" ||
-          keyUpper === "B" && d.options[1]?.key === "B" && /salah/i.test(d.options[1]?.text || "")
+          (keyUpper === "B" && d.options[1]?.key === "B" && /salah/i.test(d.options[1]?.text || ""))
             ? "SALAH"
             : "BENAR";
+        const bsOptions =
+          d.options.length === 2
+            ? [
+                { key: "BENAR", text: d.options[0].text || "Pernyataan Benar / Sesuai" },
+                { key: "SALAH", text: d.options[1].text || "Pernyataan Salah / Tidak Sesuai" },
+              ]
+            : [
+                { key: "BENAR", text: "Pernyataan Benar / Sesuai" },
+                { key: "SALAH", text: "Pernyataan Salah / Tidak Sesuai" },
+              ];
         return {
           numberHint: d.numberHint ?? idx + 1,
           type: "benar_salah",
           questionText: finalQuestionText,
-          options: [
-            { key: "BENAR", text: "Pernyataan Benar / Sesuai" },
-            { key: "SALAH", text: "Pernyataan Salah / Tidak Sesuai" },
-          ],
+          options: bsOptions,
           correctOptionKey: bsKey,
           explanation: d.explanation,
           score: d.score || 10,
@@ -1418,7 +1591,7 @@ export function parseCbtQuestionText(
           type: "pilihan_ganda",
           questionText: finalQuestionText,
           options:
-            d.options.length >= 2
+            d.options.length >= 1
               ? d.options
               : [
                   { key: "A", text: "Opsi A" },
@@ -1530,7 +1703,7 @@ export function draftsToQuestionBankPayloads(
 
     if (d.type === "pilihan_ganda") {
       optionsPayload =
-        d.options.length >= 2
+        d.options.length >= 1
           ? d.options
           : [
               { key: "A", text: "Opsi A" },
@@ -1541,7 +1714,7 @@ export function draftsToQuestionBankPayloads(
       correctPayload = { value: d.correctOptionKey || "A" };
     } else if (d.type === "pilihan_ganda_kompleks") {
       optionsPayload =
-        d.options.length >= 2
+        d.options.length >= 1
           ? d.options
           : [
               { key: "A", text: "Opsi A" },
@@ -1553,10 +1726,16 @@ export function draftsToQuestionBankPayloads(
         values: d.correctComplexKeys?.length ? d.correctComplexKeys : ["A"],
       };
     } else if (d.type === "benar_salah") {
-      optionsPayload = [
-        { key: "BENAR", text: "Benar" },
-        { key: "SALAH", text: "Salah" },
-      ];
+      optionsPayload =
+        d.options.length === 2
+          ? [
+              { key: "BENAR", text: d.options[0].text || "Benar" },
+              { key: "SALAH", text: d.options[1].text || "Salah" },
+            ]
+          : [
+              { key: "BENAR", text: "Benar" },
+              { key: "SALAH", text: "Salah" },
+            ];
       correctPayload = {
         value: d.correctOptionKey === "SALAH" ? "SALAH" : "BENAR",
       };
@@ -1611,7 +1790,7 @@ export function draftsToLmsSoalItems(
     const tipe: SharedMediaSoalType = d.type === "esai" ? "essay" : d.type;
     const rawOptTexts = d.options.map((o) => o.text);
     const optTexts =
-      rawOptTexts.length >= 2
+      rawOptTexts.length >= 1
         ? rawOptTexts
         : ["Opsi A", "Opsi B", "Opsi C", "Opsi D"];
 

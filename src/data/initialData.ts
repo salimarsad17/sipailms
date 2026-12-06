@@ -1478,23 +1478,43 @@ export class DataService {
   static getRekapNilai(): RekapNilaiTotal[] {
     const list = loadFromStorage(STORAGE_KEYS.REKAP_NILAI, defaultRekapNilai);
     const students = this.getSiswa();
-    const existingNisns = new Set(list.map((r) => r.siswaNisn));
+    const normNisn = (raw?: string) => {
+      const d = (raw || "").replace(/[^0-9]/g, "");
+      return d ? d.replace(/^0+/, "") || "0" : (raw || "").trim().toLowerCase();
+    };
+    const existingNisns = new Set<string>();
+    list.forEach((r) => {
+      const raw = (r.siswaNisn || "").trim();
+      if (raw) {
+        existingNisns.add(raw);
+        const norm = normNisn(raw);
+        if (norm) existingNisns.add(norm);
+      }
+    });
     let updated = false;
 
-    // Sync student name & class with latest Data Siswa
+    // Sync student name & class with latest Data Siswa while preserving uploaded records
     const result = list.map((r) => {
-      const match = students.find((s) => s.nisn === r.siswaNisn);
-      if (match && (r.siswaNama !== match.nama || r.kelasId !== match.kelasId)) {
+      const rRaw = (r.siswaNisn || "").trim();
+      const rNorm = normNisn(rRaw);
+      const match =
+        students.find((s) => (s.nisn || "").trim() === rRaw) ||
+        (rNorm ? students.find((s) => normNisn(s.nisn) === rNorm) : undefined);
+      if (match && (r.siswaNisn !== match.nisn || r.siswaNama !== match.nama || r.kelasId !== match.kelasId)) {
         updated = true;
-        return { ...r, siswaNama: match.nama, kelasId: match.kelasId };
+        return { ...r, siswaNisn: match.nisn, siswaNama: match.nama, kelasId: match.kelasId };
       }
       return r;
     });
 
     // Auto-populate for any students not yet in list
     students.forEach((st, idx) => {
-      if (!existingNisns.has(st.nisn)) {
+      const stRaw = (st.nisn || "").trim();
+      const stNorm = normNisn(stRaw);
+      if (!existingNisns.has(stRaw) && (!stNorm || !existingNisns.has(stNorm))) {
         updated = true;
+        existingNisns.add(stRaw);
+        if (stNorm) existingNisns.add(stNorm);
         const baseScore = 78 + ((idx * 3) % 15);
         result.push({
           siswaNisn: st.nisn,
@@ -1525,23 +1545,45 @@ export class DataService {
   static getNilaiSemesterParalel(): NilaiSemesterParalel[] {
     const list = loadFromStorage(STORAGE_KEYS.NILAI_PARALEL, defaultNilaiSemesterParalel);
     const students = this.getSiswa();
-    const existingNisns = new Set(list.filter((r) => !r.isDeleted).map((r) => r.siswaNisn));
+    const normNisn = (raw?: string) => {
+      const d = (raw || "").replace(/[^0-9]/g, "");
+      return d ? d.replace(/^0+/, "") || "0" : (raw || "").trim().toLowerCase();
+    };
+    const existingNisns = new Set<string>();
+    list
+      .filter((r) => !r.isDeleted)
+      .forEach((r) => {
+        const raw = (r.siswaNisn || "").trim();
+        if (raw) {
+          existingNisns.add(raw);
+          const norm = normNisn(raw);
+          if (norm) existingNisns.add(norm);
+        }
+      });
     let updated = false;
 
-    // Sync student name & class with latest Data Siswa
+    // Sync student name & class with latest Data Siswa while preserving uploaded records
     const result = list.map((r) => {
-      const match = students.find((s) => s.nisn === r.siswaNisn);
-      if (match && (r.siswaNama !== match.nama || r.kelasParalel !== match.kelasId)) {
+      const rRaw = (r.siswaNisn || "").trim();
+      const rNorm = normNisn(rRaw);
+      const match =
+        students.find((s) => (s.nisn || "").trim() === rRaw) ||
+        (rNorm ? students.find((s) => normNisn(s.nisn) === rNorm) : undefined);
+      if (match && (r.siswaNisn !== match.nisn || r.siswaNama !== match.nama || r.kelasParalel !== match.kelasId)) {
         updated = true;
-        return { ...r, siswaNama: match.nama, kelasParalel: match.kelasId };
+        return { ...r, siswaNisn: match.nisn, siswaNama: match.nama, kelasParalel: match.kelasId };
       }
       return r;
     });
 
     // Auto-populate for any students not yet in list
     students.forEach((st, idx) => {
-      if (!existingNisns.has(st.nisn)) {
+      const stRaw = (st.nisn || "").trim();
+      const stNorm = normNisn(stRaw);
+      if (!existingNisns.has(stRaw) && (!stNorm || !existingNisns.has(stNorm))) {
         updated = true;
+        existingNisns.add(stRaw);
+        if (stNorm) existingNisns.add(stNorm);
         const baseScore = 78 + ((idx * 3) % 15);
         result.push({
           id: `nil_${st.nisn}_sem1_${st.kelasId || "VII-A"}`,

@@ -1584,10 +1584,37 @@ export default function CbtQuestionBank({
                       </div>
 
                       {d.quranArabic && (
-                        <p className="font-arabic text-base text-right text-[#0B1B3B] dark:text-amber-200 bg-white dark:bg-slate-900 p-2 rounded-lg border border-slate-200 dark:border-slate-800">
+                        <p className="font-arabic text-base text-right text-[#0B1B3B] dark:text-amber-200 bg-white dark:bg-slate-900 p-2 rounded-lg border border-slate-200 dark:border-slate-800 whitespace-pre-wrap" dir="rtl">
                           {d.quranArabic}
                         </p>
                       )}
+
+                      {d.tableData?.headers?.length ? (
+                        <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                          <table className="w-full text-[11px] text-left">
+                            <thead className="bg-slate-100 dark:bg-slate-800 font-bold">
+                              <tr>
+                                {d.tableData.headers.map((h, hi) => (
+                                  <th key={hi} className="px-2 py-1 border-b border-slate-200 dark:border-slate-700 whitespace-pre-wrap">
+                                    {h}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                              {d.tableData.rows.map((r, ri) => (
+                                <tr key={ri}>
+                                  {r.map((cell, ci) => (
+                                    <td key={ci} className="px-2 py-1 whitespace-pre-wrap">
+                                      {cell}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : null}
 
                       <p className="font-semibold text-slate-800 dark:text-slate-100 whitespace-pre-wrap">
                         {d.questionText}
@@ -1604,17 +1631,45 @@ export default function CbtQuestionBank({
                       {(d.type === "pilihan_ganda" || d.type === "pilihan_ganda_kompleks") &&
                         d.options.length > 0 && (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
-                            {d.options.map((opt) => (
-                              <div
-                                key={opt.key}
-                                className="px-2.5 py-1 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                              >
-                                <strong className="mr-1">{opt.key}.</strong>
-                                {opt.text}
-                              </div>
-                            ))}
+                            {d.options.map((opt) => {
+                              const isKey =
+                                d.type === "pilihan_ganda"
+                                  ? d.correctOptionKey === opt.key
+                                  : d.correctComplexKeys?.includes(opt.key);
+                              return (
+                                <div
+                                  key={opt.key}
+                                  className={`px-2.5 py-1 rounded border whitespace-pre-wrap ${
+                                    isKey
+                                      ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-400 text-emerald-900 dark:text-emerald-200 font-semibold"
+                                      : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800"
+                                  }`}
+                                >
+                                  <strong className="mr-1">{opt.key}.</strong>
+                                  {opt.text}
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
+
+                      {d.type === "benar_salah" && (
+                        <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                          Kunci Jawaban: {d.correctOptionKey || "BENAR"}
+                        </div>
+                      )}
+
+                      {d.type === "isian_singkat" && d.shortAnswerAccepted?.length ? (
+                        <div className="text-[11px] font-bold text-cyan-700 dark:text-cyan-300">
+                          Kunci Isian: {d.shortAnswerAccepted.join(" | ")}
+                        </div>
+                      ) : null}
+
+                      {d.type === "esai" && d.essayRubric && (
+                        <div className="text-[11px] text-amber-800 dark:text-amber-300 whitespace-pre-wrap">
+                          Pedoman / Kunci Esai: {d.essayRubric}
+                        </div>
+                      )}
 
                       {d.type === "menjodohkan" && d.matchingPairs && d.matchingPairs.length > 0 && (
                         <div className="space-y-1">

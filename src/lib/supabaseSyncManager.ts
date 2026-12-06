@@ -409,26 +409,36 @@ export async function deleteSiswaFromSupabase(nisn: string, remaining: Siswa[]):
 export async function autoSyncRekapNilaiToSupabase(rekapList: RekapNilaiTotal[]): Promise<boolean> {
   if (isOffline()) return false;
   try {
-    if (rekapList.length > 0) {
-      const rows = rekapList.map((r) => ({
-        siswa_nisn: r.siswaNisn,
-        siswa_nama: r.siswaNama,
-        kelas_id: r.kelasId,
-        formatif_kuis: r.formatifKuis,
-        formatif_tugas: r.formatifTugas,
-        formatif_diskusi: r.formatifDiskusi,
-        sumatif_pts: r.sumatifPts,
-        sumatif_pas: r.sumatifPas,
-        hafalan_juz_amma: r.hafalanJuzAmmaScore,
-        praktik_sholat: r.praktikSholat,
-        praktik_wudhu: r.praktikWudhu,
-        updated_at: new Date().toISOString()
-      }));
-      await supabase.from("rekap_nilai").upsert(rows);
-    }
-    await supabase.from("app_store").upsert([
+    const { error: storeError } = await supabase.from("app_store").upsert([
       { key: "rekap_nilai", value: rekapList, updated_at: new Date().toISOString() }
     ], { onConflict: "key" });
+
+    if (rekapList.length > 0) {
+      try {
+        const rows = rekapList.map((r) => ({
+          siswa_nisn: r.siswaNisn,
+          siswa_nama: r.siswaNama,
+          kelas_id: r.kelasId,
+          formatif_kuis: r.formatifKuis,
+          formatif_tugas: r.formatifTugas,
+          formatif_diskusi: r.formatifDiskusi,
+          sumatif_pts: r.sumatifPts,
+          sumatif_pas: r.sumatifPas,
+          hafalan_juz_amma: r.hafalanJuzAmmaScore,
+          praktik_sholat: r.praktikSholat,
+          praktik_wudhu: r.praktikWudhu,
+          updated_at: new Date().toISOString()
+        }));
+        await supabase.from("rekap_nilai").upsert(rows, { onConflict: "siswa_nisn" });
+      } catch (relErr) {
+        console.warn("[Supabase] relational rekap_nilai sync notice:", relErr);
+      }
+    }
+
+    if (storeError) {
+      console.error("[Supabase] autoSyncRekapNilaiToSupabase storeError:", storeError);
+      return false;
+    }
     return true;
   } catch (err) {
     console.error("[Supabase] autoSyncRekapNilaiToSupabase error:", err);
@@ -439,9 +449,13 @@ export async function autoSyncRekapNilaiToSupabase(rekapList: RekapNilaiTotal[])
 export async function autoSyncNilaiParalelToSupabase(paralelList: NilaiSemesterParalel[]): Promise<boolean> {
   if (isOffline()) return false;
   try {
-    await supabase.from("app_store").upsert([
+    const { error } = await supabase.from("app_store").upsert([
       { key: "nilai_paralel", value: paralelList, updated_at: new Date().toISOString() }
     ], { onConflict: "key" });
+    if (error) {
+      console.error("[Supabase] autoSyncNilaiParalelToSupabase error:", error);
+      return false;
+    }
     return true;
   } catch (err) {
     console.error("[Supabase] autoSyncNilaiParalelToSupabase error:", err);

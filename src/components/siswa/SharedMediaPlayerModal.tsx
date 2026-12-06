@@ -81,8 +81,8 @@ function mapSharedSoalToUnified(
     options:
       mappedType === "benar_salah"
         ? [
-            { key: "BENAR", text: "Pernyataan Benar / Sesuai" },
-            { key: "SALAH", text: "Pernyataan Salah / Tidak Sesuai" }
+            { key: "BENAR", text: soal.pilihan?.[0] || "Pernyataan Benar / Sesuai" },
+            { key: "SALAH", text: soal.pilihan?.[1] || "Pernyataan Salah / Tidak Sesuai" }
           ]
         : opts,
     matchingPairs: pairs,

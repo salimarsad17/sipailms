@@ -83,22 +83,26 @@ export default function RekapNilai({
   const [selectedClass, setSelectedClass] = useState("Semua");
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Helper to normalize and match class IDs flexibly (e.g. VII-A vs 7A)
+  // Helper to normalize and match class IDs flexibly (e.g. VII-A, Kelas 7 A, 7A -> 7A)
   const normalizeClassId = (rawId?: string): string => {
     if (!rawId) return "";
-    const cleaned = rawId.toUpperCase().trim();
-    if (cleaned.startsWith("VII-")) return "7" + cleaned.replace("VII-", "");
-    if (cleaned.startsWith("VIII-")) return "8" + cleaned.replace("VIII-", "");
-    if (cleaned.startsWith("IX-")) return "9" + cleaned.replace("IX-", "");
-    if (cleaned.startsWith("VII ")) return "7" + cleaned.replace("VII ", "");
-    if (cleaned.startsWith("VIII ")) return "8" + cleaned.replace("VIII ", "");
-    if (cleaned.startsWith("IX ")) return "9" + cleaned.replace("IX ", "");
-    if (cleaned.startsWith("KELAS ")) return cleaned.replace("KELAS ", "").replace("-", "").trim();
-    return cleaned.replace("-", "").replace(/\s+/g, "");
+    let cleaned = rawId
+      .toUpperCase()
+      .trim()
+      .replace(/^(KELAS|ROMBEL|KLS)\s+/i, "");
+    cleaned = cleaned
+      .replace(/\bVIII\b/g, "8")
+      .replace(/^VIII(?=[\s\-._A-Z0-9])/g, "8")
+      .replace(/\bVII\b/g, "7")
+      .replace(/^VII(?=[\s\-._A-Z0-9])/g, "7")
+      .replace(/\bIX\b/g, "9")
+      .replace(/^IX(?=[\s\-._A-Z0-9])/g, "9");
+    return cleaned.replace(/[\s\-._]+/g, "");
   };
 
   const isClassMatch = (classA?: string, classB?: string): boolean => {
     if (!classA || !classB) return false;
+    if (classA === "Semua" || classB === "Semua") return true;
     const a = classA.trim().toLowerCase();
     const b = classB.trim().toLowerCase();
     if (a === b) return true;
@@ -106,6 +110,14 @@ export default function RekapNilai({
     const normB = normalizeClassId(classB);
     return Boolean(normA && normB && normA === normB);
   };
+
+  const normalizeNisnMatch = (raw?: string): string => {
+    const digits = (raw || "").replace(/[^0-9]/g, "");
+    return digits ? digits.replace(/^0+/, "") || "0" : (raw || "").trim().toLowerCase();
+  };
+
+  const normalizeNameKey = (raw?: string): string =>
+    (raw || "").trim().toLowerCase().replace(/\s+/g, " ");
 
   // Derived strictly ONLY from Data Kelas (classes)
   const availableClasses = useMemo(() => {
@@ -142,6 +154,8 @@ export default function RekapNilai({
   // Editing state for Rekap Nilai Table
   const [editingStudentNisn, setEditingStudentNisn] = useState<string | null>(null);
   const [editedRecord, setEditedRecord] = useState<RekapNilaiTotal | null>(null);
+  const [pendingDeleteRekap, setPendingDeleteRekap] = useState<RekapNilaiTotal | null>(null);
+  const [mobileLmsCardView, setMobileLmsCardView] = useState<"cards" | "table">("cards");
 
   // LMS Grading state
   const [selectedSubmissionId, setSelectedSubmissionId] = useState<string>(activeSubmissionIdToGrade || "");
@@ -159,6 +173,8 @@ export default function RekapNilai({
   const [uploadRekapRawText, setUploadRekapRawText] = useState("");
   const [uploadParsedRecords, setUploadParsedRecords] = useState<RekapNilaiTotal[]>([]);
   const [uploadRekapError, setUploadRekapError] = useState<string | null>(null);
+  const [uploadTargetClass, setUploadTargetClass] = useState<string>("Semua");
+  const lastRekapMatrixRef = React.useRef<unknown[][] | null>(null);
   const [rekapToast, setRekapToast] = useState<string | null>(null);
 
   const showRekapToast = (msg: string) => {
@@ -181,7 +197,17 @@ export default function RekapNilai({
       .trim();
   };
 
-  const parseRekapMatrixRows = (matrix: unknown[][]) => {
+  const hasScoreInput = (val: unknown): boolean => {
+    if (val === undefined || val === null) return false;
+    const s = String(val).trim();
+    if (s === "" || s === "-") return false;
+    const num = Number(s.replace(",", "."));
+    return !isNaN(num);
+  };
+
+  const parseRekapMatrixRows = (matrix: unknown[][], targetClassOverride?: string) => {
+    lastRekapMatrixRef.current = matrix;
+    const effectiveTarget = targetClassOverride ?? uploadTargetClass;
     const rows = matrix
       .map((r) => (Array.isArray(r) ? r.map((c) => String(c ?? "").trim()) : []))
       .filter((r) => r.some((c) => c !== ""));
@@ -194,7 +220,7 @@ export default function RekapNilai({
 
     // Find header row index if present
     let headerIdx = -1;
-    let colMap = {
+    const colMap = {
       nisn: -1,
       nama: -1,
       kelas: -1,
@@ -209,23 +235,53 @@ export default function RekapNilai({
     };
 
     for (let i = 0; i < Math.min(rows.length, 15); i++) {
-      const lowerRow = rows[i].map((c) => c.toLowerCase());
-      const hasNisn = lowerRow.some((c) => c.includes("nisn"));
-      const hasNama = lowerRow.some((c) => c.includes("nama"));
-      if (hasNisn || hasNama) {
+      const lowerRow = rows[i].map((c) => c.toLowerCase().trim());
+      const hasHeaderCue = lowerRow.some(
+        (c) =>
+          c.includes("nisn") ||
+          c.includes("nama") ||
+          c.includes("peserta didik") ||
+          c.includes("kuis") ||
+          c === "pts" ||
+          c === "uts" ||
+          c === "pas" ||
+          c === "uas"
+      );
+      if (hasHeaderCue) {
         headerIdx = i;
         lowerRow.forEach((cell, idx) => {
+          const compact = cell.replace(/\s+/g, "");
           if (cell.includes("nisn") && colMap.nisn === -1) colMap.nisn = idx;
-          else if ((cell.includes("nama") || cell === "siswa") && colMap.nama === -1) colMap.nama = idx;
-          else if ((cell.includes("kelas") || cell.includes("rombel")) && colMap.kelas === -1) colMap.kelas = idx;
-          else if (cell.includes("kuis") && colMap.kuis === -1) colMap.kuis = idx;
-          else if (cell.includes("tugas") && colMap.tugas === -1) colMap.tugas = idx;
-          else if (cell.includes("diskusi") && colMap.diskusi === -1) colMap.diskusi = idx;
-          else if (cell.includes("pts") && colMap.pts === -1) colMap.pts = idx;
-          else if (cell.includes("pas") && colMap.pas === -1) colMap.pas = idx;
-          else if ((cell.includes("hafalan") || cell.includes("juz")) && colMap.hafalan === -1) colMap.hafalan = idx;
-          else if (cell.includes("sholat") && colMap.sholat === -1) colMap.sholat = idx;
-          else if (cell.includes("wudhu") && colMap.wudhu === -1) colMap.wudhu = idx;
+          else if (
+            (cell.includes("nama") || cell === "siswa" || cell.includes("peserta didik") || cell === "murid") &&
+            colMap.nama === -1
+          ) {
+            colMap.nama = idx;
+          } else if ((cell.includes("kelas") || cell.includes("rombel")) && colMap.kelas === -1) {
+            colMap.kelas = idx;
+          } else if ((cell.includes("kuis") || cell.includes("quiz") || cell.includes("uh")) && colMap.kuis === -1) {
+            colMap.kuis = idx;
+          } else if (cell.includes("tugas") && colMap.tugas === -1) {
+            colMap.tugas = idx;
+          } else if ((cell.includes("diskusi") || cell.includes("keaktifan")) && colMap.diskusi === -1) {
+            colMap.diskusi = idx;
+          } else if (
+            (cell.includes("pts") || compact === "uts" || cell.includes("tengah semester")) &&
+            colMap.pts === -1
+          ) {
+            colMap.pts = idx;
+          } else if (
+            (cell.includes("pas") || compact === "uas" || compact === "sas" || cell.includes("akhir semester")) &&
+            colMap.pas === -1
+          ) {
+            colMap.pas = idx;
+          } else if ((cell.includes("hafalan") || cell.includes("juz")) && colMap.hafalan === -1) {
+            colMap.hafalan = idx;
+          } else if (cell.includes("sholat") && colMap.sholat === -1) {
+            colMap.sholat = idx;
+          } else if (cell.includes("wudhu") && colMap.wudhu === -1) {
+            colMap.wudhu = idx;
+          }
         });
         break;
       }
@@ -250,49 +306,98 @@ export default function RekapNilai({
       let rawNisn = "";
       let rawNama = "";
       let rawKelas = "";
-      let kuis = 0, tugas = 0, diskusi = 0, pts = 0, pas = 0, hafalan = 0, sholat = 0, wudhu = 0;
+      let noColOffset = 0;
 
       if (headerIdx >= 0) {
         rawNisn = colMap.nisn >= 0 ? cleanNisnCell(cols[colMap.nisn]) : "";
         rawNama = colMap.nama >= 0 ? (cols[colMap.nama] || "").trim() : "";
         rawKelas = colMap.kelas >= 0 ? (cols[colMap.kelas] || "").trim() : "";
-        kuis = colMap.kuis >= 0 ? clampScore(cols[colMap.kuis]) : 80;
-        tugas = colMap.tugas >= 0 ? clampScore(cols[colMap.tugas]) : 80;
-        diskusi = colMap.diskusi >= 0 ? clampScore(cols[colMap.diskusi]) : 80;
-        pts = colMap.pts >= 0 ? clampScore(cols[colMap.pts]) : 80;
-        pas = colMap.pas >= 0 ? clampScore(cols[colMap.pas]) : 80;
-        hafalan = colMap.hafalan >= 0 ? clampScore(cols[colMap.hafalan]) : 80;
-        sholat = colMap.sholat >= 0 ? clampScore(cols[colMap.sholat]) : 80;
-        wudhu = colMap.wudhu >= 0 ? clampScore(cols[colMap.wudhu]) : 80;
       } else {
-        // Without header: check if first column is sequential row number ("1", "2"...) or NISN
         const firstDigits = cleanNisnCell(cols[0]);
         const hasNoCol = cols.length >= 11 && firstDigits.length <= 3 && cleanNisnCell(cols[1]).length >= 4;
-        const offset = hasNoCol ? 1 : 0;
-        rawNisn = cleanNisnCell(cols[offset]);
-        rawNama = (cols[offset + 1] || "").trim();
-        rawKelas = (cols[offset + 2] || "").trim();
-        kuis = clampScore(cols[offset + 3], 80);
-        tugas = clampScore(cols[offset + 4], 80);
-        diskusi = clampScore(cols[offset + 5], 80);
-        pts = clampScore(cols[offset + 6], 80);
-        pas = clampScore(cols[offset + 7], 80);
-        hafalan = clampScore(cols[offset + 8], 80);
-        sholat = clampScore(cols[offset + 9], 80);
-        wudhu = clampScore(cols[offset + 10], 80);
+        noColOffset = hasNoCol ? 1 : 0;
+        rawNisn = cleanNisnCell(cols[noColOffset]);
+        rawNama = (cols[noColOffset + 1] || "").trim();
+        rawKelas = (cols[noColOffset + 2] || "").trim();
       }
 
       if (!rawNisn && !rawNama) continue;
+      if (/^(no|nomor)$/i.test(rawNama) || /^(nama|nama siswa)$/i.test(rawNama)) continue;
 
+      const rawNisnKey = normalizeNisnMatch(rawNisn);
+      const rawNameKey = normalizeNameKey(rawNama);
       const matchedStudent =
-        students.find((s) => cleanNisnCell(s.nisn) === rawNisn && rawNisn !== "") ||
-        students.find((s) => s.nama.trim().toLowerCase() === rawNama.toLowerCase());
+        (rawNisnKey !== ""
+          ? students.find((s) => normalizeNisnMatch(s.nisn) === rawNisnKey)
+          : undefined) ||
+        (rawNameKey !== ""
+          ? students.find((s) => normalizeNameKey(s.nama) === rawNameKey)
+          : undefined);
 
-      const finalNisn = matchedStudent?.nisn || rawNisn;
-      const finalNama = matchedStudent?.nama || rawNama;
-      const finalKelas = matchedStudent?.kelasId || rawKelas || (selectedClass !== "Semua" ? selectedClass : classes[0]?.id || "VII-A");
+      const fallbackClass =
+        effectiveTarget && effectiveTarget !== "Semua"
+          ? effectiveTarget
+          : selectedClass !== "Semua"
+          ? selectedClass
+          : classes[0]?.id || "VII-A";
 
-      if (!finalNisn || !finalNama) continue;
+      const rawOrMatchedClass = matchedStudent?.kelasId || rawKelas || fallbackClass;
+      const canonicalClass =
+        availableClasses.find((c) => isClassMatch(c.id, rawOrMatchedClass))?.id || rawOrMatchedClass;
+
+      if (
+        effectiveTarget &&
+        effectiveTarget !== "Semua" &&
+        !isClassMatch(canonicalClass, effectiveTarget) &&
+        (rawKelas !== "" || Boolean(matchedStudent?.kelasId))
+      ) {
+        continue;
+      }
+
+      const finalKelas =
+        effectiveTarget && effectiveTarget !== "Semua" && !rawKelas && !matchedStudent?.kelasId
+          ? effectiveTarget
+          : canonicalClass;
+
+      const finalNama = matchedStudent?.nama || rawNama || `Siswa ${rawNisn}`;
+      const synthSlug = `${normalizeClassId(finalKelas)}_${normalizeNameKey(finalNama).replace(/[^a-z0-9]/g, "")}`;
+      const finalNisn = matchedStudent?.nisn || rawNisn || `UPL_${synthSlug}`;
+      const finalNisnKey = normalizeNisnMatch(finalNisn) || finalNisn;
+
+      const existingRekap = rekapNilai.find(
+        (r) =>
+          (normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim()) === finalNisnKey ||
+          (rawNameKey !== "" && normalizeNameKey(r.siswaNama) === rawNameKey)
+      );
+
+      let kuis = existingRekap?.formatifKuis ?? 80;
+      let tugas = existingRekap?.formatifTugas ?? 80;
+      let diskusi = existingRekap?.formatifDiskusi ?? 80;
+      let pts = existingRekap?.sumatifPts ?? 80;
+      let pas = existingRekap?.sumatifPas ?? 80;
+      let hafalan = existingRekap?.hafalanJuzAmmaScore ?? 80;
+      let sholat = existingRekap?.praktikSholat ?? 80;
+      let wudhu = existingRekap?.praktikWudhu ?? 80;
+
+      if (headerIdx >= 0) {
+        if (colMap.kuis >= 0 && hasScoreInput(cols[colMap.kuis])) kuis = clampScore(cols[colMap.kuis], kuis);
+        if (colMap.tugas >= 0 && hasScoreInput(cols[colMap.tugas])) tugas = clampScore(cols[colMap.tugas], tugas);
+        if (colMap.diskusi >= 0 && hasScoreInput(cols[colMap.diskusi])) diskusi = clampScore(cols[colMap.diskusi], diskusi);
+        if (colMap.pts >= 0 && hasScoreInput(cols[colMap.pts])) pts = clampScore(cols[colMap.pts], pts);
+        if (colMap.pas >= 0 && hasScoreInput(cols[colMap.pas])) pas = clampScore(cols[colMap.pas], pas);
+        if (colMap.hafalan >= 0 && hasScoreInput(cols[colMap.hafalan])) hafalan = clampScore(cols[colMap.hafalan], hafalan);
+        if (colMap.sholat >= 0 && hasScoreInput(cols[colMap.sholat])) sholat = clampScore(cols[colMap.sholat], sholat);
+        if (colMap.wudhu >= 0 && hasScoreInput(cols[colMap.wudhu])) wudhu = clampScore(cols[colMap.wudhu], wudhu);
+      } else {
+        if (hasScoreInput(cols[noColOffset + 3])) kuis = clampScore(cols[noColOffset + 3], kuis);
+        if (hasScoreInput(cols[noColOffset + 4])) tugas = clampScore(cols[noColOffset + 4], tugas);
+        if (hasScoreInput(cols[noColOffset + 5])) diskusi = clampScore(cols[noColOffset + 5], diskusi);
+        if (hasScoreInput(cols[noColOffset + 6])) pts = clampScore(cols[noColOffset + 6], pts);
+        if (hasScoreInput(cols[noColOffset + 7])) pas = clampScore(cols[noColOffset + 7], pas);
+        if (hasScoreInput(cols[noColOffset + 8])) hafalan = clampScore(cols[noColOffset + 8], hafalan);
+        if (hasScoreInput(cols[noColOffset + 9])) sholat = clampScore(cols[noColOffset + 9], sholat);
+        if (hasScoreInput(cols[noColOffset + 10])) wudhu = clampScore(cols[noColOffset + 10], wudhu);
+      }
 
       parsed.push({
         siswaNisn: finalNisn,
@@ -310,7 +415,11 @@ export default function RekapNilai({
     }
 
     if (parsed.length === 0) {
-      setUploadRekapError("Tidak ditemukan baris nilai siswa yang valid. Gunakan template Excel/CSV yang tersedia.");
+      setUploadRekapError(
+        effectiveTarget && effectiveTarget !== "Semua"
+          ? `Tidak ditemukan baris nilai siswa untuk Kelas ${effectiveTarget}. Pilih "Semua Kelas" atau periksa kolom Kelas pada berkas.`
+          : "Tidak ditemukan baris nilai siswa yang valid. Gunakan template Excel/CSV yang tersedia."
+      );
       setUploadParsedRecords([]);
       return;
     }
@@ -319,14 +428,14 @@ export default function RekapNilai({
     setUploadParsedRecords(parsed);
   };
 
-  const parseRekapTextData = (text: string) => {
+  const parseRekapTextData = (text: string, targetClassOverride?: string) => {
     const lines = text.split(/\r?\n/).filter((l) => l.trim() !== "");
     const matrix = lines.map((line) => {
       if (line.includes("\t")) return line.split("\t");
       if (line.includes(";")) return line.split(";");
       return line.split(",");
     });
-    parseRekapMatrixRows(matrix);
+    parseRekapMatrixRows(matrix, targetClassOverride);
   };
 
   const handleUploadRekapFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -361,8 +470,19 @@ export default function RekapNilai({
     e.target.value = "";
   };
 
+  const getTemplateRekapSourceRows = () => {
+    const targetCls = uploadTargetClass !== "Semua" ? uploadTargetClass : selectedClass;
+    const basePool = mergedRecords.length > 0 ? mergedRecords : filteredRecords;
+    const scoped =
+      targetCls === "Semua"
+        ? basePool
+        : basePool.filter((r) => isClassMatch(r.kelasId, targetCls));
+    return scoped.slice(0, 50);
+  };
+
   const handleDownloadTemplateRekapXls = () => {
-    const sourceRows = (filteredRecords.length > 0 ? filteredRecords : mergedRecords).slice(0, 50);
+    const targetCls = uploadTargetClass !== "Semua" ? uploadTargetClass : selectedClass;
+    const sourceRows = getTemplateRekapSourceRows();
     const rows = sourceRows.length > 0
       ? sourceRows.map((r) => ({
           NISN: r.siswaNisn,
@@ -381,7 +501,7 @@ export default function RekapNilai({
           {
             NISN: "0098765431",
             "Nama Siswa": "Ahmad Fauzi",
-            Kelas: "VII-A",
+            Kelas: targetCls === "Semua" ? classes[0]?.id || "VII-A" : targetCls,
             "Formatif Kuis": 85,
             "Formatif Tugas": 88,
             "Formatif Diskusi": 84,
@@ -414,13 +534,14 @@ export default function RekapNilai({
     }
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Template_Rekap_Nilai");
-    XLSX.writeFile(wb, `Template_Upload_Rekap_Nilai_${selectedClass}.xlsx`);
-    showRekapToast("Template Excel Rekap Nilai berhasil diunduh!");
+    XLSX.writeFile(wb, `Template_Upload_Rekap_Nilai_${targetCls}.xlsx`);
+    showRekapToast(`Template Excel Kelas ${targetCls} berhasil diunduh!`);
   };
 
   const handleDownloadTemplateRekapCsv = () => {
+    const targetCls = uploadTargetClass !== "Semua" ? uploadTargetClass : selectedClass;
     const header = "NISN,Nama Siswa,Kelas,Formatif Kuis,Formatif Tugas,Formatif Diskusi,Sumatif PTS,Sumatif PAS,Hafalan Juz Amma,Praktik Sholat,Praktik Wudhu\n";
-    const sourceRows = (filteredRecords.length > 0 ? filteredRecords : mergedRecords).slice(0, 50);
+    const sourceRows = getTemplateRekapSourceRows();
     const body = sourceRows.length > 0
       ? sourceRows
           .map(
@@ -428,16 +549,16 @@ export default function RekapNilai({
               `="${r.siswaNisn}",${r.siswaNama},${r.kelasId},${r.formatifKuis},${r.formatifTugas},${r.formatifDiskusi},${r.sumatifPts},${r.sumatifPas},${r.hafalanJuzAmmaScore},${r.praktikSholat},${r.praktikWudhu}`
           )
           .join("\n")
-      : `="0098765431",Ahmad Fauzi,VII-A,85,88,84,82,86,90,88,89`;
+      : `="0098765431",Ahmad Fauzi,${targetCls === "Semua" ? classes[0]?.id || "VII-A" : targetCls},85,88,84,82,86,90,88,89`;
     const blob = new Blob(["\uFEFF" + header + body], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `Template_Upload_Rekap_Nilai_${selectedClass}.csv`;
+    link.download = `Template_Upload_Rekap_Nilai_${targetCls}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    showRekapToast("Template CSV Rekap Nilai berhasil diunduh!");
+    showRekapToast(`Template CSV Kelas ${targetCls} berhasil diunduh!`);
   };
 
   const handleConfirmUploadRekap = () => {
@@ -448,10 +569,19 @@ export default function RekapNilai({
       uploadParsedRecords.forEach((rec) => onUpdateNilai(rec));
     }
     const count = uploadParsedRecords.length;
+    if (uploadTargetClass && uploadTargetClass !== "Semua") {
+      setSelectedClass(uploadTargetClass);
+    } else if (
+      selectedClass !== "Semua" &&
+      !uploadParsedRecords.some((r) => isClassMatch(r.kelasId, selectedClass))
+    ) {
+      setSelectedClass("Semua");
+    }
     setIsUploadRekapOpen(false);
     setUploadRekapRawText("");
     setUploadParsedRecords([]);
     setUploadRekapError(null);
+    lastRekapMatrixRef.current = null;
     showRekapToast(`Berhasil mengunggah dan menyimpan ${count} data rekap nilai siswa!`);
   };
   const [printTanggalCetakLms, setPrintTanggalCetakLms] = useState<string>(() => {
@@ -526,41 +656,72 @@ export default function RekapNilai({
   }, [students, selectedClass, classes]);
 
   const mergedRecords: RekapNilaiTotal[] = useMemo(() => {
-    return classStudents.map((st) => {
+    const validClassIds = (classes || []).map((c) => c.id);
+    const seenKeys = new Set<string>();
+    const list: RekapNilaiTotal[] = [];
+
+    classStudents.forEach((st) => {
       const cleanNisn = (st.nisn || "").trim();
-      const existing = rekapNilai.find((r) => (r.siswaNisn || "").trim() === cleanNisn);
+      const normKey = normalizeNisnMatch(cleanNisn) || cleanNisn;
+      const existing = rekapNilai.find(
+        (r) => (normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim()) === normKey
+      );
+      if (normKey) seenKeys.add(normKey);
       if (existing) {
-        return {
+        list.push({
           ...existing,
-          siswaNama: st.nama, // ALWAYS strictly use the latest student name from Data Siswa
-          kelasId: st.kelasId, // ALWAYS strictly use the latest class assignment from Data Siswa
-        };
+          siswaNisn: st.nisn,
+          siswaNama: st.nama,
+          kelasId: st.kelasId,
+        });
+      } else {
+        list.push({
+          siswaNisn: st.nisn,
+          siswaNama: st.nama,
+          kelasId: st.kelasId,
+          formatifKuis: 80,
+          formatifTugas: 80,
+          formatifDiskusi: 80,
+          sumatifPts: 80,
+          sumatifPas: 80,
+          hafalanJuzAmmaScore: 80,
+          praktikSholat: 80,
+          praktikWudhu: 80,
+        });
       }
-      return {
-        siswaNisn: st.nisn,
-        siswaNama: st.nama,
-        kelasId: st.kelasId,
-        formatifKuis: 80,
-        formatifTugas: 80,
-        formatifDiskusi: 80,
-        sumatifPts: 80,
-        sumatifPas: 80,
-        hafalanJuzAmmaScore: 80,
-        praktikSholat: 80,
-        praktikWudhu: 80,
-      };
     });
-  }, [classStudents, rekapNilai]);
+
+    // Include uploaded rekap records whose NISN isn't in Data Siswa yet
+    rekapNilai.forEach((r) => {
+      const normKey = normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim();
+      if (!normKey || seenKeys.has(normKey)) return;
+      const classMatchesFilter =
+        selectedClass === "Semua"
+          ? validClassIds.length === 0 ||
+            validClassIds.some((cId) => isClassMatch(r.kelasId, cId)) ||
+            (r.siswaNisn || "").startsWith("UPL_")
+          : isClassMatch(r.kelasId, selectedClass);
+      if (classMatchesFilter) {
+        seenKeys.add(normKey);
+        list.push(r);
+      }
+    });
+
+    return list;
+  }, [classStudents, rekapNilai, classes, selectedClass]);
 
   // Ensure any students missing from rekapNilai are automatically registered and saved in one batch
   useEffect(() => {
     if (!students || students.length === 0) return;
-    const existingNisns = new Set(rekapNilai.map((r) => (r.siswaNisn || "").trim()));
+    const existingNisns = new Set(
+      rekapNilai.map((r) => normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim()).filter(Boolean)
+    );
     const missingRecords: RekapNilaiTotal[] = [];
     students.forEach((st, idx) => {
       const cleanNisn = (st.nisn || "").trim();
-      if (!cleanNisn || existingNisns.has(cleanNisn)) return;
-      existingNisns.add(cleanNisn);
+      const normKey = normalizeNisnMatch(cleanNisn) || cleanNisn;
+      if (!normKey || existingNisns.has(normKey)) return;
+      existingNisns.add(normKey);
       const baseScore = 78 + ((idx * 3) % 15);
       missingRecords.push({
         siswaNisn: st.nisn,
@@ -649,29 +810,31 @@ export default function RekapNilai({
     setEditedRecord(null);
   };
 
-  const handleDeleteNilaiClick = (rec: RekapNilaiTotal) => {
-    if (
-      confirm(
-        `Apakah Anda yakin ingin menghapus / mengosongkan nilai untuk ${rec.siswaNama}?\n\nNilai formatif, sumatif, hafalan, dan praktik siswa ini akan direset ke 0 dan perubahan otomatis tersimpan ke basis data Supabase Cloud & database lokal.`
-      )
-    ) {
-      if (onDeleteNilai) {
-        onDeleteNilai(rec.siswaNisn);
-      } else {
-        const cleared: RekapNilaiTotal = {
-          ...rec,
-          formatifKuis: 0,
-          formatifTugas: 0,
-          formatifDiskusi: 0,
-          sumatifPts: 0,
-          sumatifPas: 0,
-          hafalanJuzAmmaScore: 0,
-          praktikSholat: 0,
-          praktikWudhu: 0
-        };
-        onUpdateNilai(cleared);
-      }
+  const executeConfirmDeleteRekap = () => {
+    if (!pendingDeleteRekap) return;
+    const rec = pendingDeleteRekap;
+    if (onDeleteNilai) {
+      onDeleteNilai(rec.siswaNisn);
+    } else {
+      const cleared: RekapNilaiTotal = {
+        ...rec,
+        formatifKuis: 0,
+        formatifTugas: 0,
+        formatifDiskusi: 0,
+        sumatifPts: 0,
+        sumatifPas: 0,
+        hafalanJuzAmmaScore: 0,
+        praktikSholat: 0,
+        praktikWudhu: 0
+      };
+      onUpdateNilai(cleared);
     }
+    showRekapToast(`Nilai ${rec.siswaNama} berhasil direset ke 0.`);
+    setPendingDeleteRekap(null);
+  };
+
+  const handleDeleteNilaiClick = (rec: RekapNilaiTotal) => {
+    setPendingDeleteRekap(rec);
   };
 
   const handleGradeSubmit = (e: React.FormEvent) => {
@@ -844,7 +1007,7 @@ export default function RekapNilai({
   const handleOpenInNewWindowRekap = () => {
     const printWindow = window.open("", "_blank");
     if (!printWindow) {
-      alert("Pop-up diblokir oleh browser. Mohon izinkan pop-up untuk mencetak dokumen.");
+      showRekapToast("Pop-up diblokir oleh browser. Gunakan tombol Cetak Dokumen langsung.");
       return;
     }
 
@@ -1111,32 +1274,42 @@ export default function RekapNilai({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6 max-w-full overflow-x-hidden">
+      {/* Toast Notification */}
+      {rekapToast && (
+        <div className="fixed top-4 right-4 left-4 sm:left-auto z-50 bg-slate-900 text-white text-xs px-4 py-3 rounded-xl shadow-2xl flex items-center gap-3 border border-emerald-500/40 animate-slideDown sm:max-w-md">
+          <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+          <p className="font-semibold">{rekapToast}</p>
+        </div>
+      )}
+
       {/* Sub-menu Tab Switcher */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-2 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 w-full sm:w-auto">
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-2 shadow-sm flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
+        <div className="grid grid-cols-1 sm:inline-flex items-center gap-1.5 w-full sm:w-auto">
           <button
+            type="button"
             onClick={() => setViewMode("paralel")}
-            className={`flex-1 sm:flex-initial px-4 py-2.5 rounded-xl text-xs font-black transition flex items-center justify-center gap-2 ${
+            className={`px-3 sm:px-4 py-2.5 rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer ${
               viewMode === "paralel"
                 ? "bg-slate-900 text-amber-300 shadow-md ring-2 ring-emerald-500"
                 : "text-slate-600 hover:bg-slate-100"
             }`}
           >
-            <Layers className="w-4 h-4 text-amber-400" />
-            <span>📊 Penilaian Semester & Paralel (7A-D, 8A-D, 9A-D)</span>
+            <Layers className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="truncate">📊 Penilaian Semester &amp; Paralel</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setViewMode("lms")}
-            className={`flex-1 sm:flex-initial px-4 py-2.5 rounded-xl text-xs font-black transition flex items-center justify-center gap-2 ${
+            className={`px-3 sm:px-4 py-2.5 rounded-xl text-xs font-black transition flex items-center justify-center gap-2 cursor-pointer ${
               viewMode === "lms"
                 ? "bg-slate-900 text-amber-300 shadow-md ring-2 ring-emerald-500"
                 : "text-slate-600 hover:bg-slate-100"
             }`}
           >
-            <BookOpen className="w-4 h-4 text-emerald-400" />
-            <span>📝 Review Penilaian LMS & Papan Master Rekap</span>
+            <BookOpen className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span className="truncate">📝 Review LMS &amp; Master Rekap</span>
           </button>
         </div>
 
@@ -1156,8 +1329,8 @@ export default function RekapNilai({
       ) : (
         <>
           {/* SECTION 1: LMS GRADING TERMINAL PORTAL */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-1 bg-white rounded-2xl border border-slate-100 p-6 shadow-sm flex flex-col justify-between">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6">
+        <div className="lg:col-span-1 bg-white rounded-2xl border border-slate-100 p-4 sm:p-6 shadow-sm flex flex-col justify-between">
           <div className="space-y-4">
             <h4 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
               <BookOpen className="w-4.5 h-4.5 text-emerald-600" />
@@ -1196,7 +1369,7 @@ export default function RekapNilai({
         </div>
 
         {/* ACTIVE SUBMISSION REVIEWER */}
-        <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-100 p-6 shadow-sm">
+        <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-100 p-4 sm:p-6 shadow-sm">
           {selectedSubObj ? (
             <div className="space-y-4 animate-fadeIn">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
@@ -1347,86 +1520,245 @@ export default function RekapNilai({
       </div>
 
       {/* SECTION 2: REKAP NILAI MASTER BOARD */}
-      <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
-          <div>
+      <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-4 sm:p-6 space-y-4">
+        <div className="flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3 sm:gap-4">
+          <div className="min-w-0">
             <h4 className="text-base font-bold text-slate-900">Papan Rekapitulasi Nilai PAI</h4>
-            <p className="text-xs text-slate-400">Rangkuman nilai formatif, sumatif, hafalan, dan praktik kelas.</p>
+            <p className="text-xs text-slate-400">Rangkuman nilai formatif, sumatif, hafalan, dan praktik kelas ({filteredRecords.length} siswa).</p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full xl:w-auto xl:justify-end">
             {/* Search */}
-            <div className="relative">
+            <div className="relative w-full sm:w-44">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                placeholder="Cari nama..."
+                placeholder="Cari nama / NISN..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-9 pr-4 py-1.5 rounded-lg border border-slate-200 text-xs focus:ring-1 focus:ring-emerald-500/30 focus:border-emerald-600 focus:outline-none w-36"
+                className="pl-9 pr-4 py-1.5 rounded-lg border border-slate-200 text-xs focus:ring-1 focus:ring-emerald-500/30 focus:border-emerald-600 focus:outline-none w-full"
               />
             </div>
 
-            {/* Class filter */}
-            <select
-              value={selectedClass}
-              onChange={(e) => setSelectedClass(e.target.value)}
-              className="p-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-700 focus:outline-none bg-white"
-            >
-              <option value="Semua">
-                Semua Kelas ({availableClasses.reduce((sum, c) => sum + c.studentCount, 0)} Siswa)
-              </option>
-              {availableClasses.map((cls) => (
-                <option key={cls.id} value={cls.id}>
-                  {cls.nama} ({cls.studentCount} Siswa)
+            {/* Pilih Kelas + Upload Nilai */}
+            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 bg-blue-50/80 border border-blue-200 rounded-lg p-1 w-full sm:w-auto">
+              <select
+                value={selectedClass}
+                onChange={(e) => setSelectedClass(e.target.value)}
+                aria-label="Pilih Kelas"
+                title="Pilih Kelas untuk tampilan maupun Upload Nilai"
+                className="px-2 py-1.5 rounded-md border border-blue-200 text-xs font-bold text-slate-800 focus:outline-none bg-white cursor-pointer w-full sm:w-auto min-w-0"
+                id="select-kelas-rekap-pai"
+              >
+                <option value="Semua">
+                  Pilih Kelas (Semua • {availableClasses.reduce((sum, c) => sum + c.studentCount, 0)} Siswa)
                 </option>
-              ))}
-            </select>
+                {availableClasses.map((cls) => (
+                  <option key={cls.id} value={cls.id}>
+                    {cls.nama} ({cls.studentCount} Siswa)
+                  </option>
+                ))}
+              </select>
 
-            {/* Upload Nilai */}
+              <button
+                type="button"
+                onClick={() => {
+                  setUploadRekapError(null);
+                  setUploadTargetClass(selectedClass);
+                  lastRekapMatrixRef.current = null;
+                  setIsUploadRekapOpen(true);
+                }}
+                className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-md shadow-xs flex items-center justify-center gap-1.5 transition cursor-pointer w-full sm:w-auto whitespace-nowrap"
+                id="btn-upload-rekap-nilai"
+                title="Upload / Impor Nilai dari Excel atau CSV"
+              >
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+                <span>Upload Nilai</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
+              {/* Export Excel */}
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold rounded-lg border border-emerald-100/50 flex items-center justify-center gap-1 transition cursor-pointer"
+                id="btn-export-excel"
+              >
+                <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                <span className="truncate">Ekspor ERapor</span>
+              </button>
+
+              {/* Print Rekap */}
+              <button
+                type="button"
+                onClick={() => setIsPrintLmsOpen(true)}
+                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-lg border border-slate-200 flex items-center justify-center gap-1.5 transition cursor-pointer"
+                id="btn-print-rekap-lms"
+              >
+                <Printer className="w-4 h-4 text-slate-600 shrink-0" />
+                <span className="truncate">Cetak Rekap</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Mobile View Switcher (<md) */}
+        <div className="flex md:hidden items-center justify-between gap-2 bg-slate-50 p-1.5 rounded-xl border border-slate-200">
+          <span className="text-[11px] font-bold text-slate-600 px-2">Tampilan Mobile:</span>
+          <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => {
-                setUploadRekapError(null);
-                setIsUploadRekapOpen(true);
-              }}
-              className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg shadow-xs flex items-center gap-1.5 transition cursor-pointer"
-              id="btn-upload-rekap-nilai"
-              title="Upload / Impor Nilai dari Excel atau CSV"
+              onClick={() => setMobileLmsCardView("cards")}
+              className={`px-3 py-1 rounded-lg text-[11px] font-bold transition ${
+                mobileLmsCardView === "cards" ? "bg-slate-900 text-amber-300 shadow-xs" : "text-slate-600"
+              }`}
             >
-              <Upload className="w-3.5 h-3.5" />
-              <span>Upload Nilai</span>
+              Kartu Siswa
             </button>
-
-            {/* Export Excel */}
             <button
-              onClick={handleExportExcel}
-              className="px-3.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold rounded-lg border border-emerald-100/50 flex items-center gap-1 transition cursor-pointer"
-              id="btn-export-excel"
+              type="button"
+              onClick={() => setMobileLmsCardView("table")}
+              className={`px-3 py-1 rounded-lg text-[11px] font-bold transition ${
+                mobileLmsCardView === "table" ? "bg-slate-900 text-amber-300 shadow-xs" : "text-slate-600"
+              }`}
             >
-              <FileSpreadsheet className="w-4 h-4" />
-              Ekspor ERapor
-            </button>
-
-            {/* Print Rekap */}
-            <button
-              onClick={() => setIsPrintLmsOpen(true)}
-              className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-lg border border-slate-200 flex items-center gap-1.5 transition cursor-pointer"
-              id="btn-print-rekap-lms"
-            >
-              <Printer className="w-4 h-4 text-slate-600" />
-              Cetak Rekap
+              Tabel Penuh
             </button>
           </div>
         </div>
 
+        {/* Mobile Grade Cards (<md when mobileLmsCardView === "cards") */}
+        {mobileLmsCardView === "cards" && (
+          <div className="md:hidden space-y-3">
+            {filteredRecords.length === 0 ? (
+              <div className="py-10 px-4 text-center text-slate-400 text-xs border border-slate-100 rounded-xl">
+                Belum ada data nilai siswa untuk filter kelas/pencarian ini.
+              </div>
+            ) : (
+              filteredRecords.map((rec) => {
+                const isEditing = editingStudentNisn === rec.siswaNisn;
+                const parseCardScore = (raw: string) =>
+                  raw === "" ? 0 : Math.min(100, Math.max(0, Number(raw)));
+                const avgScore = Math.round(
+                  (rec.formatifKuis +
+                    rec.formatifTugas +
+                    rec.formatifDiskusi +
+                    rec.sumatifPts +
+                    rec.sumatifPas +
+                    rec.hafalanJuzAmmaScore +
+                    rec.praktikSholat +
+                    rec.praktikWudhu) /
+                    8
+                );
+
+                return (
+                  <div key={`mrekap-${rec.siswaNisn}`} className="border border-slate-200 rounded-xl p-3.5 space-y-2.5 bg-white shadow-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <h5 className="text-sm font-extrabold text-slate-900 truncate">{rec.siswaNama}</h5>
+                          <span className="px-2 py-0.5 rounded text-[10px] font-black bg-emerald-50 text-emerald-800 border border-emerald-200">
+                            {rec.kelasId || "-"}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-400 font-mono">NISN: {rec.siswaNisn}</p>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 ${
+                        avgScore >= 75 ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-700"
+                      }`}>
+                        Rata: {avgScore}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-1.5 text-center text-[10px]">
+                      {[
+                        { label: "Kuis", key: "formatifKuis" as const, val: rec.formatifKuis },
+                        { label: "Tugas", key: "formatifTugas" as const, val: rec.formatifTugas },
+                        { label: "Diskusi", key: "formatifDiskusi" as const, val: rec.formatifDiskusi },
+                        { label: "PTS", key: "sumatifPts" as const, val: rec.sumatifPts },
+                        { label: "PAS", key: "sumatifPas" as const, val: rec.sumatifPas },
+                        { label: "Hafalan", key: "hafalanJuzAmmaScore" as const, val: rec.hafalanJuzAmmaScore },
+                        { label: "Sholat", key: "praktikSholat" as const, val: rec.praktikSholat },
+                        { label: "Wudhu", key: "praktikWudhu" as const, val: rec.praktikWudhu }
+                      ].map((item) => (
+                        <div key={item.key} className="bg-slate-50 border border-slate-200/70 rounded-lg p-1.5">
+                          <span className="block text-[9px] font-bold text-slate-500">{item.label}</span>
+                          {isEditing ? (
+                            <input
+                              type="number"
+                              min="0"
+                              max="100"
+                              value={editedRecord?.[item.key] ?? 0}
+                              onFocus={(e) => e.target.select()}
+                              onChange={(e) => setEditedRecord({ ...editedRecord!, [item.key]: parseCardScore(e.target.value) })}
+                              className="w-full p-0.5 mt-0.5 border border-emerald-400 rounded text-center text-xs font-bold bg-white"
+                            />
+                          ) : (
+                            <span className={`text-xs font-black ${item.val < 75 ? "text-red-600" : "text-slate-800"}`}>
+                              {item.val}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-1 border-t border-slate-100">
+                      {isEditing ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={handleCancelEdit}
+                            className="px-3 py-1 bg-slate-100 text-slate-700 text-xs font-bold rounded-lg"
+                          >
+                            Batal
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSaveClick}
+                            className="px-3 py-1 bg-emerald-700 text-white text-xs font-bold rounded-lg flex items-center gap-1"
+                          >
+                            <Check className="w-3.5 h-3.5" /> Simpan
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleEditClick(rec)}
+                            className="px-2.5 py-1 bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 text-xs font-bold rounded-lg flex items-center gap-1"
+                          >
+                            <Edit2 className="w-3 h-3" /> Edit Nilai
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteNilaiClick(rec)}
+                            className="px-2.5 py-1 bg-slate-100 hover:bg-red-50 text-slate-600 hover:text-red-600 text-xs font-bold rounded-lg flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3 h-3" /> Reset
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* Horizontal scroll hint on small screens when table is active */}
+        <div className={`${mobileLmsCardView === "cards" ? "hidden md:hidden" : "flex md:hidden"} items-center justify-center bg-slate-50 text-slate-500 text-[10px] font-semibold py-1.5 px-3 rounded-lg border border-slate-200`}>
+          ← Geser tabel ke samping untuk melihat semua kolom nilai →
+        </div>
+
         {/* Master Table */}
-        <div className="overflow-x-auto rounded-xl border border-slate-100">
+        <div className={`overflow-x-auto rounded-xl border border-slate-100 ${mobileLmsCardView === "cards" ? "hidden md:block" : "block"}`}>
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-slate-50 text-slate-400 font-bold border-b border-slate-100 uppercase">
                 <th className="p-3 w-28">NISN</th>
-                <th className="p-3 min-w-[150px]">Nama Siswa</th>
+                <th className="p-3 min-w-[150px] md:sticky md:left-0 bg-slate-50 z-10">Nama Siswa</th>
                 <th className="p-3 text-center w-20">Kelas</th>
                 <th className="p-3 text-center bg-blue-50/20 text-blue-700">Kuis (Form)</th>
                 <th className="p-3 text-center bg-blue-50/20 text-blue-700">Tugas (Form)</th>
@@ -1458,7 +1790,7 @@ export default function RekapNilai({
                 return (
                   <tr key={rec.siswaNisn} className="hover:bg-slate-50/30 transition">
                     <td className="p-3 font-mono font-bold text-slate-900">{rec.siswaNisn}</td>
-                    <td className="p-3">
+                    <td className="p-3 md:sticky md:left-0 bg-white z-10">
                       <div className="text-sm font-semibold text-slate-900">{rec.siswaNama}</div>
                       <div className="text-[10px] text-slate-400 font-medium">Data Siswa Terverifikasi</div>
                     </td>
@@ -1940,18 +2272,55 @@ export default function RekapNilai({
         </div>
       )}
 
+      {/* Inline Confirmation Modal (Reset / Hapus Nilai) */}
+      {pendingDeleteRekap && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-amber-100 text-amber-700 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-black text-slate-900">
+                  Reset / Hapus Nilai Siswa?
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Apakah Anda yakin ingin mengosongkan/menghapus nilai rekap milik <strong>{pendingDeleteRekap.siswaNama}</strong> ({pendingDeleteRekap.kelasId}) ke 0?
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteRekap(null)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={executeConfirmDeleteRekap}
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold rounded-xl transition cursor-pointer shadow-sm"
+              >
+                Ya, Reset Nilai
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Upload & Import Rekap Nilai Modal */}
       {isUploadRekapOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 animate-fadeIn">
-          <div className="bg-white rounded-2xl max-w-3xl w-full p-4 sm:p-6 shadow-2xl space-y-4 text-left border border-slate-200 max-h-[90vh] flex flex-col">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3 shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 bg-blue-100 text-blue-700 rounded-xl">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4 animate-fadeIn">
+          <div className="bg-white rounded-2xl max-w-3xl w-full p-4 sm:p-6 shadow-2xl space-y-4 text-left border border-slate-200 max-h-[92dvh] flex flex-col">
+            <div className="flex items-start sm:items-center justify-between gap-2 border-b border-slate-100 pb-3 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-2 bg-blue-100 text-blue-700 rounded-xl shrink-0">
                   <Upload className="w-5 h-5" />
                 </div>
-                <div>
-                  <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                    Upload & Impor Rekap Nilai PAI
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900 leading-snug">
+                    Upload &amp; Impor Rekap Nilai PAI ({uploadTargetClass === "Semua" ? "Semua Kelas" : `Kelas ${uploadTargetClass}`})
                   </h3>
                   <p className="text-[11px] sm:text-xs text-slate-500 font-medium">
                     Unggah file Excel (.xlsx/.xls), CSV, atau tempel data nilai untuk memperbarui rekap siswa secara massal
@@ -1965,14 +2334,50 @@ export default function RekapNilai({
                   setUploadRekapRawText("");
                   setUploadParsedRecords([]);
                   setUploadRekapError(null);
+                  lastRekapMatrixRef.current = null;
                 }}
-                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 transition"
+                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 transition shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <div className="space-y-4 overflow-y-auto pr-1 flex-1 text-xs">
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <label
+                    htmlFor="modal-pilih-kelas-rekap"
+                    className="block font-extrabold text-slate-800 text-xs"
+                  >
+                    Pilih Kelas Target Upload Nilai
+                  </label>
+                  <p className="text-[11px] text-slate-500">
+                    Pilih kelas agar template dan data unggahan tanpa kolom Kelas diarahkan ke kelas tersebut.
+                  </p>
+                </div>
+                <select
+                  id="modal-pilih-kelas-rekap"
+                  value={uploadTargetClass}
+                  onChange={(e) => {
+                    const nextCls = e.target.value;
+                    setUploadTargetClass(nextCls);
+                    if (lastRekapMatrixRef.current) {
+                      parseRekapMatrixRows(lastRekapMatrixRef.current, nextCls);
+                    } else if (uploadRekapRawText.trim() && !uploadRekapRawText.startsWith("File Excel:")) {
+                      parseRekapTextData(uploadRekapRawText, nextCls);
+                    }
+                  }}
+                  className="px-3 py-2 rounded-xl border border-blue-300 bg-white text-xs font-extrabold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer w-full sm:w-auto min-w-0 shrink-0"
+                >
+                  <option value="Semua">Semua Kelas (Sesuai Kolom / Data Siswa)</option>
+                  {availableClasses.map((cls) => (
+                    <option key={cls.id} value={cls.id}>
+                      {cls.nama} ({cls.studentCount} Siswa)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div className="p-3.5 bg-blue-50/70 border border-blue-200/70 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-1">
                   <span className="font-bold text-blue-950 flex items-center gap-1.5">

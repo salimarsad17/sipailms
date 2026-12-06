@@ -22,20 +22,37 @@ export const REKAP_PAI_HEADERS = [
   "Predikat"
 ];
 
+function normalizeNisnMatch(raw?: string): string {
+  const digits = (raw || "").replace(/[^0-9]/g, "");
+  return digits ? digits.replace(/^0+/, "") || "0" : (raw || "").trim().toLowerCase();
+}
+
 export function getUnifiedRekapNilaiList(
   rekapList: RekapNilaiTotal[],
   studentsList: Siswa[]
 ): RekapNilaiTotal[] {
-  const map = new Map<string, RekapNilaiTotal>();
+  const exactMap = new Map<string, RekapNilaiTotal>();
+  const normMap = new Map<string, RekapNilaiTotal>();
   rekapList.forEach((r) => {
-    if (r.siswaNisn) map.set(r.siswaNisn, r);
+    const rawKey = (r.siswaNisn || "").trim();
+    if (rawKey) {
+      exactMap.set(rawKey, r);
+      const normKey = normalizeNisnMatch(rawKey);
+      if (normKey) normMap.set(normKey, r);
+    }
   });
 
-  return studentsList.map((s) => {
-    const existing = map.get(s.nisn);
+  const matchedKeys = new Set<string>();
+  const result: RekapNilaiTotal[] = studentsList.map((s) => {
+    const rawNisn = (s.nisn || "").trim();
+    const normNisn = normalizeNisnMatch(rawNisn);
+    const existing = exactMap.get(rawNisn) || (normNisn ? normMap.get(normNisn) : undefined);
     if (existing) {
+      matchedKeys.add((existing.siswaNisn || "").trim());
+      if (normNisn) matchedKeys.add(normNisn);
       return {
         ...existing,
+        siswaNisn: s.nisn,
         siswaNama: s.nama,
         kelasId: s.kelasId
       };
@@ -54,6 +71,19 @@ export function getUnifiedRekapNilaiList(
       praktikWudhu: 80
     };
   });
+
+  // Preserve any additional uploaded rekap records not present in Data Siswa
+  rekapList.forEach((r) => {
+    const rawKey = (r.siswaNisn || "").trim();
+    const normKey = normalizeNisnMatch(rawKey);
+    if (rawKey && !matchedKeys.has(rawKey) && (!normKey || !matchedKeys.has(normKey))) {
+      matchedKeys.add(rawKey);
+      if (normKey) matchedKeys.add(normKey);
+      result.push(r);
+    }
+  });
+
+  return result;
 }
 
 function calculateAverage(r: RekapNilaiTotal): number {

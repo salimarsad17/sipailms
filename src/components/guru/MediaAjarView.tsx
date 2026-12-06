@@ -83,7 +83,8 @@ import {
   parseCbtQuestionFile,
   parseCbtQuestionText,
   draftsToLmsSoalItems,
-  ParsedCbtQuestionDraft
+  ParsedCbtQuestionDraft,
+  ParseRichContext
 } from "../../services/cbtDocumentParser";
 
 interface MediaAjarViewProps {
@@ -486,7 +487,7 @@ export default function MediaAjarView({
   const [assignPrKelas, setAssignPrKelas] = useState<"7" | "8" | "9">("7");
   const [assignPrDeadline, setAssignPrDeadline] = useState<string>("2026-11-20T23:59");
   const [assignPrAttempts, setAssignPrAttempts] = useState<string>("Bebas (Tanpa Batas)");
-  const [assignPrShuffle, setAssignPrShuffle] = useState<boolean>(true);
+  const [assignPrShuffle, setAssignPrShuffle] = useState<boolean>(false);
   const [assignPrShowExplanations, setAssignPrShowExplanations] = useState<boolean>(true);
 
   // 3. Ruang Belajar Mandiri LMS (Digital Classroom) Modal
@@ -568,6 +569,7 @@ export default function MediaAjarView({
   const [lmsIsParsingUpload, setLmsIsParsingUpload] = useState<boolean>(false);
   const [lmsUploadedDrafts, setLmsUploadedDrafts] = useState<ParsedCbtQuestionDraft[] | null>(null);
   const [lmsUploadWarnings, setLmsUploadWarnings] = useState<string[]>([]);
+  const [lmsUploadRichContext, setLmsUploadRichContext] = useState<ParseRichContext | null>(null);
 
   // ==================== FORM INPUT / UPLOAD STATES ====================
   const [uploadCategory, setUploadCategory] = useState<"video" | "game" | "lms">("video");
@@ -1322,6 +1324,7 @@ export default function MediaAjarView({
       setLmsUploadText(parsed.extractedText);
       setLmsUploadedDrafts(parsed.questions);
       setLmsUploadWarnings(parsed.warnings);
+      setLmsUploadRichContext(parsed.richContext || null);
       if (parsed.questions.length > 0) {
         showToast(
           `✓ ${parsed.questions.length} butir soal terbaca dari ${file.name}! Periksa susunan lalu klik 'Proses & Impor'.`
@@ -1351,7 +1354,7 @@ export default function MediaAjarView({
     const draftsToImport =
       lmsUploadedDrafts && lmsUploadedDrafts.length > 0
         ? lmsUploadedDrafts
-        : parseCbtQuestionText(lmsUploadText);
+        : parseCbtQuestionText(lmsUploadText, lmsUploadRichContext || undefined);
 
     if (draftsToImport.length > 0) {
       const converted = draftsToLmsSoalItems(draftsToImport) as LmsSoalItem[];
@@ -1362,6 +1365,7 @@ export default function MediaAjarView({
       setLmsUploadedFileName("");
       setLmsUploadedDrafts(null);
       setLmsUploadWarnings([]);
+      setLmsUploadRichContext(null);
     } else {
       showToast(
         "Pola soal tidak terdeteksi. Pastikan setiap soal diawali nomor (1., 2.) atau tag [ESSAY] / [BENAR_SALAH] / [MENJODOHKAN] / [ISIAN]."
@@ -1399,8 +1403,8 @@ export default function MediaAjarView({
         options:
           mappedType === "benar_salah"
             ? [
-                { key: "BENAR", text: "Pernyataan Benar / Sesuai" },
-                { key: "SALAH", text: "Pernyataan Salah / Tidak Sesuai" }
+                { key: "BENAR", text: s.pilihan?.[0] || "Pernyataan Benar / Sesuai" },
+                { key: "SALAH", text: s.pilihan?.[1] || "Pernyataan Salah / Tidak Sesuai" }
               ]
             : opts,
         matchingPairs: pairs,
@@ -4940,12 +4944,12 @@ export default function MediaAjarView({
                                               : "bg-white border-slate-200 text-slate-700"
                                           }`}
                                         >
-                                          <span className="font-mono font-black">
+                                          <span className="font-mono font-black shrink-0 self-start">
                                             {String.fromCharCode(65 + optIdx)}.
                                           </span>
-                                          <span className="truncate">{opt}</span>
+                                          <span className="whitespace-pre-wrap break-words flex-1">{opt}</span>
                                           {optIdx === soal.kunci && (
-                                            <span className="ml-auto text-[9px] font-black text-emerald-800 bg-emerald-200 px-1.5 py-0.5 rounded">
+                                            <span className="ml-auto text-[9px] font-black text-emerald-800 bg-emerald-200 px-1.5 py-0.5 rounded shrink-0">
                                               KUNCI
                                             </span>
                                           )}
@@ -4967,10 +4971,10 @@ export default function MediaAjarView({
                                                 : "bg-white border-slate-200 text-slate-700"
                                             }`}
                                           >
-                                            <span className="font-mono font-black">
+                                            <span className="font-mono font-black shrink-0 self-start">
                                               {isKey ? "☑" : "☐"} {String.fromCharCode(65 + optIdx)}.
                                             </span>
-                                            <span className="truncate">{opt}</span>
+                                            <span className="whitespace-pre-wrap break-words flex-1">{opt}</span>
                                           </div>
                                         );
                                       })}
@@ -5165,6 +5169,7 @@ Kunci: Jibril
 Uraikan minimal 3 manfaat beriman kepada Hari Pembalasan bagi kehidupan seorang pelajar muslim!
 Kunci: Menumbuhkan integritas, rajin beramal saleh, dan takut berbuat curang atau maksiat.`;
                                 setLmsUploadText(sampleTxt);
+                                setLmsUploadRichContext(null);
                                 setLmsUploadedDrafts(parseCbtQuestionText(sampleTxt));
                                 setLmsUploadWarnings([]);
                                 showToast("Contoh format lengkap 6 tipe soal berhasil dimuat!");
@@ -5208,59 +5213,156 @@ Kunci: Menumbuhkan integritas, rajin beramal saleh, dan takut berbuat curang ata
                                 Pratinjau Susunan Soal Otomatis ({lmsUploadedDrafts.length} Butir)
                               </span>
                               <span className="text-[11px] text-slate-500">
-                                Sesuaikan tipe soal bila perlu sebelum diimpor
+                                Susunan sesuai berkas asli • Ubah tipe bila perlu sebelum diimpor
                               </span>
                             </div>
-                            <div className="max-h-52 overflow-y-auto space-y-2 pr-1">
+                            <div className="max-h-72 overflow-y-auto space-y-2.5 pr-1">
                               {lmsUploadedDrafts.map((d, dIdx) => (
                                 <div
                                   key={dIdx}
-                                  className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-start justify-between gap-2 text-xs"
+                                  className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs"
                                 >
-                                  <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
                                     <div className="flex items-center gap-1.5 flex-wrap">
                                       <span className="font-black text-[#0c56c8]">#{dIdx + 1}</span>
                                       {d.imageUrl && (
                                         <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-bold">
-                                          Gambar
+                                          + Gambar
                                         </span>
                                       )}
                                       {d.tableData && (
                                         <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">
-                                          Tabel
+                                          + Tabel
                                         </span>
                                       )}
                                       {d.quranArabic && (
                                         <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
-                                          Dalil Arab
+                                          + Dalil Arab
                                         </span>
                                       )}
                                     </div>
-                                    <p className="font-semibold text-slate-800 line-clamp-2">
-                                      {d.questionText}
-                                    </p>
+                                    <select
+                                      value={d.type}
+                                      onChange={(e) => {
+                                        const nextType = e.target.value as ParsedCbtQuestionDraft["type"];
+                                        setLmsUploadedDrafts((prev) =>
+                                          prev
+                                            ? prev.map((item, idx) =>
+                                                idx === dIdx ? { ...item, type: nextType } : item
+                                              )
+                                            : prev
+                                        );
+                                      }}
+                                      className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700 shrink-0"
+                                    >
+                                      <option value="pilihan_ganda">Pilihan Ganda</option>
+                                      <option value="pilihan_ganda_kompleks">PG Kompleks</option>
+                                      <option value="benar_salah">Benar / Salah</option>
+                                      <option value="menjodohkan">Menjodohkan</option>
+                                      <option value="isian_singkat">Isian Singkat</option>
+                                      <option value="esai">Esai / Uraian</option>
+                                    </select>
                                   </div>
-                                  <select
-                                    value={d.type}
-                                    onChange={(e) => {
-                                      const nextType = e.target.value as ParsedCbtQuestionDraft["type"];
-                                      setLmsUploadedDrafts((prev) =>
-                                        prev
-                                          ? prev.map((item, idx) =>
-                                              idx === dIdx ? { ...item, type: nextType } : item
-                                            )
-                                          : prev
-                                      );
-                                    }}
-                                    className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700 shrink-0"
-                                  >
-                                    <option value="pilihan_ganda">Pilihan Ganda</option>
-                                    <option value="pilihan_ganda_kompleks">PG Kompleks</option>
-                                    <option value="benar_salah">Benar / Salah</option>
-                                    <option value="menjodohkan">Menjodohkan</option>
-                                    <option value="isian_singkat">Isian Singkat</option>
-                                    <option value="esai">Esai / Uraian</option>
-                                  </select>
+
+                                  {d.quranArabic && (
+                                    <p className="font-arabic text-base text-right text-[#0B1B3B] bg-white p-2 rounded-lg border border-slate-200 whitespace-pre-wrap" dir="rtl">
+                                      {d.quranArabic}
+                                    </p>
+                                  )}
+
+                                  {d.tableData?.headers?.length ? (
+                                    <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                                      <table className="w-full text-[11px] text-left">
+                                        <thead className="bg-slate-100 font-bold">
+                                          <tr>
+                                            {d.tableData.headers.map((h, hi) => (
+                                              <th key={hi} className="px-2 py-1 border-b border-slate-200 whitespace-pre-wrap">
+                                                {h}
+                                              </th>
+                                            ))}
+                                          </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                          {d.tableData.rows.map((r, ri) => (
+                                            <tr key={ri}>
+                                              {r.map((cell, ci) => (
+                                                <td key={ci} className="px-2 py-1 whitespace-pre-wrap">
+                                                  {cell}
+                                                </td>
+                                              ))}
+                                            </tr>
+                                          ))}
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                  ) : null}
+
+                                  <p className="font-semibold text-slate-800 whitespace-pre-wrap leading-relaxed">
+                                    {d.questionText}
+                                  </p>
+
+                                  {d.imageUrl && (
+                                    <img
+                                      src={d.imageUrl}
+                                      alt={`Gambar soal ${dIdx + 1}`}
+                                      className="max-h-28 rounded-lg border border-slate-200 object-contain"
+                                    />
+                                  )}
+
+                                  {(d.type === "pilihan_ganda" || d.type === "pilihan_ganda_kompleks") &&
+                                    d.options.length > 0 && (
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                                        {d.options.map((opt) => {
+                                          const isKey =
+                                            d.type === "pilihan_ganda"
+                                              ? d.correctOptionKey === opt.key
+                                              : d.correctComplexKeys?.includes(opt.key);
+                                          return (
+                                            <div
+                                              key={opt.key}
+                                              className={`px-2 py-1 rounded-lg border text-[11px] whitespace-pre-wrap ${
+                                                isKey
+                                                  ? "bg-emerald-50 border-emerald-400 text-emerald-900 font-bold"
+                                                  : "bg-white border-slate-200 text-slate-700"
+                                              }`}
+                                            >
+                                              <strong className="mr-1">{opt.key}.</strong>
+                                              {opt.text}
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+
+                                  {d.type === "benar_salah" && (
+                                    <div className="text-[11px] font-bold text-emerald-700">
+                                      Kunci: {d.correctOptionKey || "BENAR"}
+                                    </div>
+                                  )}
+
+                                  {d.type === "menjodohkan" && d.matchingPairs && d.matchingPairs.length > 0 && (
+                                    <div className="space-y-1">
+                                      {d.matchingPairs.map((pair) => (
+                                        <div key={pair.id} className="flex items-center gap-1.5 text-[11px] bg-white px-2 py-1 rounded border border-violet-200">
+                                          <span className="font-semibold">{pair.left}</span>
+                                          <span className="text-violet-600 font-black">↔</span>
+                                          <span className="font-bold text-violet-900">{pair.right}</span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+
+                                  {d.type === "isian_singkat" && d.shortAnswerAccepted?.length ? (
+                                    <div className="text-[11px] font-bold text-cyan-800">
+                                      Kunci Isian: {d.shortAnswerAccepted.join(" | ")}
+                                    </div>
+                                  ) : null}
+
+                                  {d.type === "esai" && d.essayRubric && (
+                                    <div className="text-[11px] text-amber-800 whitespace-pre-wrap">
+                                      Pedoman / Kunci Esai: {d.essayRubric}
+                                    </div>
+                                  )}
                                 </div>
                               ))}
                             </div>
@@ -5275,8 +5377,15 @@ Kunci: Menumbuhkan integritas, rajin beramal saleh, dan takut berbuat curang ata
                             rows={6}
                             value={lmsUploadText}
                             onChange={(e) => {
-                              setLmsUploadText(e.target.value);
-                              setLmsUploadedDrafts(null);
+                              const nextText = e.target.value;
+                              setLmsUploadText(nextText);
+                              if (nextText.trim()) {
+                                setLmsUploadedDrafts(
+                                  parseCbtQuestionText(nextText, lmsUploadRichContext || undefined)
+                                );
+                              } else {
+                                setLmsUploadedDrafts(null);
+                              }
                             }}
                             placeholder={`Pilih berkas Word (.docx/.doc) atau PDF (.pdf), atau tempel soal di sini:\n1. Pertanyaan...\nA. Opsi A\nB. Opsi B\nKunci: A`}
                             className="w-full p-3 rounded-xl border border-slate-300 text-xs font-mono bg-white focus:outline-[#46178f]"
