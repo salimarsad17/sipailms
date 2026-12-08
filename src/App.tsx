@@ -178,6 +178,14 @@ export default function App() {
   const [nilaiKhusus, setNilaiKhusus] = useState<NilaiKhususPai[]>(DataService.getNilaiKhusus());
   const [rekapNilai, setRekapNilai] = useState<RekapNilaiTotal[]>(DataService.getRekapNilai());
   const [nilaiParalelList, setNilaiParalelList] = useState<NilaiSemesterParalel[]>(DataService.getNilaiSemesterParalel());
+  const rekapNilaiRef = React.useRef<RekapNilaiTotal[]>(rekapNilai);
+  const nilaiParalelListRef = React.useRef<NilaiSemesterParalel[]>(nilaiParalelList);
+  useEffect(() => {
+    rekapNilaiRef.current = rekapNilai;
+  }, [rekapNilai]);
+  useEffect(() => {
+    nilaiParalelListRef.current = nilaiParalelList;
+  }, [nilaiParalelList]);
   const [babPelajaran, setBabPelajaran] = useState<BabPelajaran[]>(DataService.getBabPelajaran());
   const [jadwalList, setJadwalList] = useState<JadwalPelajaranItem[]>(DataService.getJadwalPelajaran());
   const [pesanList, setPesanList] = useState<PesanPai[]>(() => DataService.getPesan());
@@ -218,13 +226,85 @@ export default function App() {
   const rekapSyncTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const normalizeNisnMatch = (raw?: string): string => {
-    const digits = (raw || "").replace(/[^0-9]/g, "");
-    return digits ? digits.replace(/^0+/, "") || "0" : (raw || "").trim().toLowerCase();
+    const trimmed = (raw || "").trim();
+    if (!trimmed) return "";
+    if (trimmed.toUpperCase().startsWith("UPL_")) return trimmed.toLowerCase();
+    const digits = trimmed.replace(/[^0-9]/g, "");
+    if (!digits) return trimmed.toLowerCase();
+    const withoutLeadingZeros = digits.replace(/^0+/, "");
+    return withoutLeadingZeros || "";
+  };
+
+  const normalizeNameForMatch = (raw?: string): string =>
+    (raw || "")
+      .replace(/\u00A0/g, " ")
+      .toLowerCase()
+      .replace(/[.,'`"()\-_/]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  const normalizeClassForMatch = (raw?: string): string => {
+    if (!raw) return "";
+    let cleaned = raw
+      .replace(/\u00A0/g, " ")
+      .toUpperCase()
+      .trim()
+      .replace(/^(KELAS|ROMBEL|KLS)[\s:.\-/]+/i, "");
+    cleaned = cleaned
+      .replace(/\bVIII\b/g, "8")
+      .replace(/^VIII(?=[\s\-._/:,A-Z0-9])/g, "8")
+      .replace(/\bVII\b/g, "7")
+      .replace(/^VII(?=[\s\-._/:,A-Z0-9])/g, "7")
+      .replace(/\bIX\b/g, "9")
+      .replace(/^IX(?=[\s\-._/:,A-Z0-9])/g, "9");
+    return cleaned.replace(/[\s\-._/:,()]+/g, "");
+  };
+
+  const normalizeMapelKey = (raw?: string): string => {
+    const clean = (raw || "").replace(/\s+/g, " ").trim();
+    if (!clean) return "PAI dan Budi Pekerti";
+    const lower = clean.toLowerCase();
+    if (/\bpai\b|agama\s*islam|budi\s*pekerti/i.test(lower)) return "PAI dan Budi Pekerti";
+    if (/al-?\s*qur'?an|quran\s*hadis/i.test(lower)) return "Al-Qur'an Hadis";
+    if (/akidah|aqidah/i.test(lower)) return "Akidah Akhlak";
+    if (/fiqih|fikih/i.test(lower)) return "Fiqih";
+    if (/sejarah|\bski\b/i.test(lower)) return "Sejarah Kebudayaan Islam";
+    return clean;
+  };
+
+  const getRecordIdentityKey = (rec: { siswaNisn?: string; siswaNama?: string; kelas?: string }): string => {
+    const nKey = normalizeNisnMatch(rec.siswaNisn);
+    if (nKey) return nKey;
+    const nameKey = normalizeNameForMatch(rec.siswaNama);
+    const clsKey = normalizeClassForMatch(rec.kelas);
+    return nameKey ? `name:${clsKey}:${nameKey}` : "";
+  };
+
+  const isClassIdMatch = (a?: string, b?: string): boolean => {
+    if (!a || !b) return false;
+    const na = normalizeClassForMatch(a);
+    const nb = normalizeClassForMatch(b);
+    return Boolean(na && nb && na === nb);
   };
 
   const markNilaiLocalWrite = () => {
     try {
       localStorage.setItem("pai_lms_nilai_last_write_ts", String(Date.now()));
+      localStorage.setItem("pai_lms_nilai_cloud_dirty", "1");
+    } catch {}
+  };
+
+  const syncNilaiDatasetsToCloud = async (rekapData: RekapNilaiTotal[], paralelData: NilaiSemesterParalel[]) => {
+    try {
+      const [okRekap, okParalel] = await Promise.all([
+        autoSyncRekapNilaiToSupabase(rekapData),
+        autoSyncNilaiParalelToSupabase(paralelData)
+      ]);
+      if (okRekap && okParalel) {
+        try {
+          localStorage.removeItem("pai_lms_nilai_cloud_dirty");
+        } catch {}
+      }
     } catch {}
   };
 
@@ -236,116 +316,159 @@ export default function App() {
   };
 
   const handleUpdateNilaiParalelList = (updated: NilaiSemesterParalel[]) => {
-    // Deduplicate by normalized nisn + semester + mapel keeping latest entry
+    // Deduplicate by record identity + semester + normalized mapel keeping latest entry
     const dedupMap = new Map<string, NilaiSemesterParalel>();
     updated.forEach((rec) => {
-      const nKey = normalizeNisnMatch(rec.siswaNisn) || (rec.siswaNisn || "").trim();
-      const key = `${nKey}_${rec.semester || "1"}_${(rec.mapel || "PAI dan Budi Pekerti").trim()}`;
-      dedupMap.set(key, rec);
+      const normalizedMapel = normalizeMapelKey(rec.mapel);
+      const normalizedRec = normalizedMapel !== rec.mapel ? { ...rec, mapel: normalizedMapel } : rec;
+      const nKey =
+        getRecordIdentityKey({
+          siswaNisn: normalizedRec.siswaNisn,
+          siswaNama: normalizedRec.siswaNama,
+          kelas: normalizedRec.kelasParalel
+        }) || (normalizedRec.id || "").trim();
+      const key = `${nKey}_${normalizedRec.semester || "1"}_${normalizedMapel}`;
+      dedupMap.set(key, normalizedRec);
     });
     const cleanUpdated = Array.from(dedupMap.values());
 
-    markNilaiLocalWrite();
-    DataService.saveNilaiSemesterParalel(cleanUpdated);
-
-    const changedByNisn = new Map<string, NilaiSemesterParalel>();
-    setNilaiParalelList((prevParalel) => {
-      const prevByKey = new Map<string, NilaiSemesterParalel>();
-      prevParalel.forEach((r) => {
-        const nKey = normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim();
-        const key = `${nKey}_${r.semester || "1"}_${(r.mapel || "PAI dan Budi Pekerti").trim()}`;
-        prevByKey.set(key, r);
-      });
-
-      cleanUpdated.forEach((rec) => {
-        if (rec.isDeleted) return;
-        const rawNisn = (rec.siswaNisn || "").trim();
-        const nKey = normalizeNisnMatch(rawNisn) || rawNisn;
-        if (!nKey) return;
-        const key = `${nKey}_${rec.semester || "1"}_${(rec.mapel || "PAI dan Budi Pekerti").trim()}`;
-        const prevRec = prevByKey.get(key);
-        const isModified =
-          !prevRec ||
-          prevRec.pts !== rec.pts ||
-          prevRec.pas !== rec.pas ||
-          JSON.stringify(prevRec.uhList || []) !== JSON.stringify(rec.uhList || []) ||
-          JSON.stringify(prevRec.tList || []) !== JSON.stringify(rec.tList || []);
-        if (isModified) {
-          changedByNisn.set(nKey, rec);
-        }
-      });
-
-      return cleanUpdated;
+    // Compute diff synchronously against latest ref (never inside React 18 deferred updater!)
+    const prevParalel = nilaiParalelListRef.current || [];
+    const prevByKey = new Map<string, NilaiSemesterParalel>();
+    prevParalel.forEach((r) => {
+      const nKey =
+        getRecordIdentityKey({
+          siswaNisn: r.siswaNisn,
+          siswaNama: r.siswaNama,
+          kelas: r.kelasParalel
+        }) || (r.id || "").trim();
+      const key = `${nKey}_${r.semester || "1"}_${normalizeMapelKey(r.mapel)}`;
+      prevByKey.set(key, r);
     });
 
-    const isBulkOrStructuralChange =
-      changedByNisn.size > 1 || Math.abs(cleanUpdated.length - nilaiParalelList.length) > 0;
+    const changedByNisn = new Map<string, NilaiSemesterParalel>();
+    cleanUpdated.forEach((rec) => {
+      if (rec.isDeleted) return;
+      const nKey = getRecordIdentityKey({
+        siswaNisn: rec.siswaNisn,
+        siswaNama: rec.siswaNama,
+        kelas: rec.kelasParalel
+      });
+      if (!nKey) return;
+      const key = `${nKey}_${rec.semester || "1"}_${normalizeMapelKey(rec.mapel)}`;
+      const prevRec = prevByKey.get(key);
+      const isModified =
+        !prevRec ||
+        prevRec.pts !== rec.pts ||
+        prevRec.pas !== rec.pas ||
+        prevRec.kelasParalel !== rec.kelasParalel ||
+        prevRec.siswaNama !== rec.siswaNama ||
+        JSON.stringify(prevRec.uhList || []) !== JSON.stringify(rec.uhList || []) ||
+        JSON.stringify(prevRec.tList || []) !== JSON.stringify(rec.tList || []);
+      if (isModified) {
+        changedByNisn.set(nKey, rec);
+      }
+    });
 
-    if (paralelSyncTimerRef.current) clearTimeout(paralelSyncTimerRef.current);
-    if (isBulkOrStructuralChange) {
-      autoSyncNilaiParalelToSupabase(cleanUpdated).catch(() => {});
-    } else {
-      paralelSyncTimerRef.current = setTimeout(() => {
-        autoSyncNilaiParalelToSupabase(cleanUpdated).catch(() => {});
-      }, 250);
+    markNilaiLocalWrite();
+    nilaiParalelListRef.current = cleanUpdated;
+    DataService.saveNilaiSemesterParalel(cleanUpdated);
+    setNilaiParalelList(cleanUpdated);
+
+    let nextRekapForCloud = rekapNilaiRef.current || [];
+    const nextMap = new Map<string, RekapNilaiTotal>();
+    nextRekapForCloud.forEach((r) => {
+      const k = getRecordIdentityKey({ siswaNisn: r.siswaNisn, siswaNama: r.siswaNama, kelas: r.kelasId });
+      if (k) nextMap.set(k, r);
+    });
+
+    const recordsToSync = new Map<string, NilaiSemesterParalel>(changedByNisn);
+    cleanUpdated.forEach((rec) => {
+      if (rec.isDeleted) return;
+      const nKey = getRecordIdentityKey({
+        siswaNisn: rec.siswaNisn,
+        siswaNama: rec.siswaNama,
+        kelas: rec.kelasParalel
+      });
+      if (nKey && !recordsToSync.has(nKey) && !nextMap.has(nKey)) {
+        recordsToSync.set(nKey, rec);
+      }
+    });
+
+    if (recordsToSync.size > 0) {
+      recordsToSync.forEach((pRec, nKey) => {
+        let matchedKey = nextMap.has(nKey) ? nKey : "";
+        if (!matchedKey) {
+          const pName = normalizeNameForMatch(pRec.siswaNama);
+          for (const [k, cand] of nextMap.entries()) {
+            if (
+              pName &&
+              normalizeNameForMatch(cand.siswaNama) === pName &&
+              isClassIdMatch(cand.kelasId, pRec.kelasParalel)
+            ) {
+              matchedKey = k;
+              break;
+            }
+          }
+        }
+
+        const existing = matchedKey ? nextMap.get(matchedKey) : undefined;
+        const avgUh = calcNonZeroAvg(pRec.uhList);
+        const avgTugas = calcNonZeroAvg(pRec.tList);
+        const studentRef = students.find(
+          (s) =>
+            getRecordIdentityKey({ siswaNisn: s.nisn, siswaNama: s.nama, kelas: s.kelasId }) === nKey ||
+            (normalizeNameForMatch(s.nama) === normalizeNameForMatch(pRec.siswaNama) &&
+              isClassIdMatch(s.kelasId, pRec.kelasParalel))
+        );
+
+        const targetMapKey = matchedKey || nKey;
+        if (existing) {
+          nextMap.set(targetMapKey, {
+            ...existing,
+            siswaNisn: studentRef?.nisn || existing.siswaNisn || pRec.siswaNisn,
+            siswaNama: studentRef?.nama || pRec.siswaNama || existing.siswaNama,
+            kelasId: studentRef?.kelasId || pRec.kelasParalel || existing.kelasId,
+            formatifKuis: avgUh > 0 ? avgUh : existing.formatifKuis,
+            formatifTugas: avgTugas > 0 ? avgTugas : existing.formatifTugas,
+            sumatifPts: Math.min(100, Math.max(0, Number(pRec.pts) || 0)),
+            sumatifPas: Math.min(100, Math.max(0, Number(pRec.pas) || 0))
+          });
+        } else {
+          nextMap.set(targetMapKey, {
+            siswaNisn: studentRef?.nisn || pRec.siswaNisn,
+            siswaNama: studentRef?.nama || pRec.siswaNama,
+            kelasId: studentRef?.kelasId || pRec.kelasParalel,
+            formatifKuis: avgUh,
+            formatifTugas: avgTugas,
+            formatifDiskusi: 0,
+            sumatifPts: Math.min(100, Math.max(0, Number(pRec.pts) || 0)),
+            sumatifPas: Math.min(100, Math.max(0, Number(pRec.pas) || 0)),
+            hafalanJuzAmmaScore: 0,
+            praktikSholat: 0,
+            praktikWudhu: 0
+          });
+        }
+      });
+
+      nextRekapForCloud = Array.from(nextMap.values());
+      rekapNilaiRef.current = nextRekapForCloud;
+      DataService.saveRekapNilai(nextRekapForCloud);
+      setRekapNilai(nextRekapForCloud);
     }
 
-    if (changedByNisn.size > 0) {
-      setRekapNilai((prevRekap) => {
-        const nextMap = new Map<string, RekapNilaiTotal>();
-        prevRekap.forEach((r) => {
-          const k = normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim();
-          if (k) nextMap.set(k, r);
-        });
+    const isBulkOrStructuralChange =
+      changedByNisn.size > 1 || Math.abs(cleanUpdated.length - prevParalel.length) > 0;
 
-        changedByNisn.forEach((pRec, nKey) => {
-          const existing = nextMap.get(nKey);
-          const avgUh = calcNonZeroAvg(pRec.uhList);
-          const avgTugas = calcNonZeroAvg(pRec.tList);
-          const studentRef = students.find(
-            (s) => (normalizeNisnMatch(s.nisn) || (s.nisn || "").trim()) === nKey
-          );
+    if (paralelSyncTimerRef.current) clearTimeout(paralelSyncTimerRef.current);
+    if (rekapSyncTimerRef.current) clearTimeout(rekapSyncTimerRef.current);
 
-          if (existing) {
-            nextMap.set(nKey, {
-              ...existing,
-              siswaNisn: studentRef?.nisn || existing.siswaNisn || pRec.siswaNisn,
-              siswaNama: studentRef?.nama || pRec.siswaNama || existing.siswaNama,
-              kelasId: studentRef?.kelasId || pRec.kelasParalel || existing.kelasId,
-              formatifKuis: avgUh,
-              formatifTugas: avgTugas,
-              sumatifPts: Math.min(100, Math.max(0, Number(pRec.pts) || 0)),
-              sumatifPas: Math.min(100, Math.max(0, Number(pRec.pas) || 0))
-            });
-          } else {
-            nextMap.set(nKey, {
-              siswaNisn: studentRef?.nisn || pRec.siswaNisn,
-              siswaNama: studentRef?.nama || pRec.siswaNama,
-              kelasId: studentRef?.kelasId || pRec.kelasParalel,
-              formatifKuis: avgUh,
-              formatifTugas: avgTugas,
-              formatifDiskusi: 80,
-              sumatifPts: Math.min(100, Math.max(0, Number(pRec.pts) || 0)),
-              sumatifPas: Math.min(100, Math.max(0, Number(pRec.pas) || 0)),
-              hafalanJuzAmmaScore: 80,
-              praktikSholat: 80,
-              praktikWudhu: 80
-            });
-          }
-        });
-
-        const nextRekap = Array.from(nextMap.values());
-        DataService.saveRekapNilai(nextRekap);
-        if (rekapSyncTimerRef.current) clearTimeout(rekapSyncTimerRef.current);
-        if (changedByNisn.size > 1) {
-          autoSyncRekapNilaiToSupabase(nextRekap).catch(() => {});
-        } else {
-          rekapSyncTimerRef.current = setTimeout(() => {
-            autoSyncRekapNilaiToSupabase(nextRekap).catch(() => {});
-          }, 250);
-        }
-        return nextRekap;
-      });
+    if (isBulkOrStructuralChange) {
+      syncNilaiDatasetsToCloud(nextRekapForCloud, cleanUpdated);
+    } else {
+      paralelSyncTimerRef.current = setTimeout(() => {
+        syncNilaiDatasetsToCloud(rekapNilaiRef.current, nilaiParalelListRef.current);
+      }, 200);
     }
   };
 
@@ -373,18 +496,28 @@ export default function App() {
     setStudents(sorted);
     DataService.saveSiswa(sorted);
 
-    const activeNisns = new Set(sorted.map((s) => (s.nisn || "").trim()));
-
-    // 1. Synchronize names and classes in rekapNilai state, add missing students, and purge deleted students
-    const existingRekapMap = new Map<string, RekapNilaiTotal>(
-      rekapNilai.map((r) => [(r.siswaNisn || "").trim(), r])
+    const activeNisns = new Set(
+      sorted
+        .map((s) => getRecordIdentityKey({ siswaNisn: s.nisn, siswaNama: s.nama, kelas: s.kelasId }))
+        .filter(Boolean)
     );
+
+    // 1. Synchronize names and classes in rekapNilai state, add missing students, and preserve ALL uploaded records
+    const currentRekap = rekapNilaiRef.current || rekapNilai;
+    const existingRekapMap = new Map<string, RekapNilaiTotal>();
+    currentRekap.forEach((r) => {
+      const k = getRecordIdentityKey({ siswaNisn: r.siswaNisn, siswaNama: r.siswaNama, kelas: r.kelasId });
+      if (k) existingRekapMap.set(k, r);
+    });
+    const usedRekapKeys = new Set<string>();
     const updatedRekap: RekapNilaiTotal[] = sorted.map((st, idx) => {
-      const cleanNisn = (st.nisn || "").trim();
-      const existing = existingRekapMap.get(cleanNisn);
+      const normKey = getRecordIdentityKey({ siswaNisn: st.nisn, siswaNama: st.nama, kelas: st.kelasId });
+      if (normKey) usedRekapKeys.add(normKey);
+      const existing = normKey ? existingRekapMap.get(normKey) : undefined;
       if (existing) {
         return {
           ...existing,
+          siswaNisn: st.nisn,
           siswaNama: st.nama,
           kelasId: st.kelasId
         };
@@ -404,22 +537,47 @@ export default function App() {
         praktikWudhu: Math.min(96, baseScore + 4)
       };
     });
+    currentRekap.forEach((r) => {
+      const k = getRecordIdentityKey({ siswaNisn: r.siswaNisn, siswaNama: r.siswaNama, kelas: r.kelasId });
+      if (k && !usedRekapKeys.has(k)) {
+        usedRekapKeys.add(k);
+        updatedRekap.push(r);
+      }
+    });
+    rekapNilaiRef.current = updatedRekap;
     setRekapNilai(updatedRekap);
     DataService.saveRekapNilai(updatedRekap);
 
-    // 2. Synchronize names and classes in nilaiParalelList state, add missing students, mark deleted students as isDeleted
-    const existingParalelMap = new Map<string, NilaiSemesterParalel>(
-      nilaiParalelList.filter((r) => !r.isDeleted).map((r) => [(r.siswaNisn || "").trim(), r])
-    );
-    const updatedParalel = nilaiParalelList.map((rec) => {
-      const recNisn = (rec.siswaNisn || "").trim();
-      if (!activeNisns.has(recNisn)) {
-        return { ...rec, isDeleted: true };
+    // 2. Synchronize names and classes in nilaiParalelList state, add missing students, preserve uploaded records
+    const currentParalel = nilaiParalelListRef.current || nilaiParalelList;
+    const existingParalelMap = new Map<string, NilaiSemesterParalel>();
+    currentParalel
+      .filter((r) => !r.isDeleted)
+      .forEach((r) => {
+        const k = getRecordIdentityKey({
+          siswaNisn: r.siswaNisn,
+          siswaNama: r.siswaNama,
+          kelas: r.kelasParalel
+        });
+        if (k) existingParalelMap.set(k, r);
+      });
+    const updatedParalel = currentParalel.map((rec) => {
+      const recKey = getRecordIdentityKey({
+        siswaNisn: rec.siswaNisn,
+        siswaNama: rec.siswaNama,
+        kelas: rec.kelasParalel
+      });
+      if (rec.id?.startsWith("nil_upl_") || !activeNisns.has(recKey)) {
+        return rec;
       }
-      const match = sorted.find((s) => s.nisn === rec.siswaNisn);
+      const match = sorted.find(
+        (s) =>
+          getRecordIdentityKey({ siswaNisn: s.nisn, siswaNama: s.nama, kelas: s.kelasId }) === recKey
+      );
       if (match) {
         return {
           ...rec,
+          siswaNisn: match.nisn,
           siswaNama: match.nama,
           kelasParalel: match.kelasId
         };
@@ -429,8 +587,8 @@ export default function App() {
 
     // Add any new students not yet in nilaiParalelList
     sorted.forEach((st, idx) => {
-      const cleanNisn = (st.nisn || "").trim();
-      if (!existingParalelMap.has(cleanNisn)) {
+      const normKey = getRecordIdentityKey({ siswaNisn: st.nisn, siswaNama: st.nama, kelas: st.kelasId });
+      if (normKey && !existingParalelMap.has(normKey)) {
         const baseScore = 78 + ((idx * 3) % 15);
         updatedParalel.push({
           id: `nil_${st.nisn}_sem1_${st.kelasId || "VII-A"}`,
@@ -456,6 +614,7 @@ export default function App() {
         });
       }
     });
+    nilaiParalelListRef.current = updatedParalel;
     setNilaiParalelList(updatedParalel);
     DataService.saveNilaiSemesterParalel(updatedParalel);
 
@@ -734,16 +893,19 @@ export default function App() {
     DataService.saveSiswa(updatedStudents);
 
     // Cascade purge across all tables
-    const updatedRekap = rekapNilai.filter((rec) => (rec.siswaNisn || "").trim() !== cleanNisn);
+    markNilaiLocalWrite();
+    const updatedRekap = (rekapNilaiRef.current || rekapNilai).filter((rec) => (rec.siswaNisn || "").trim() !== cleanNisn);
+    rekapNilaiRef.current = updatedRekap;
     setRekapNilai(updatedRekap);
     DataService.saveRekapNilai(updatedRekap);
 
-    const updatedParalel = nilaiParalelList.map((rec) => {
+    const updatedParalel = (nilaiParalelListRef.current || nilaiParalelList).map((rec) => {
       if ((rec.siswaNisn || "").trim() === cleanNisn) {
         return { ...rec, isDeleted: true };
       }
       return rec;
     });
+    nilaiParalelListRef.current = updatedParalel;
     setNilaiParalelList(updatedParalel);
     DataService.saveNilaiSemesterParalel(updatedParalel);
 
@@ -807,18 +969,54 @@ export default function App() {
         DataService.saveSiswa(sorted);
       }
       const lastNilaiWriteTs = Number(localStorage.getItem("pai_lms_nilai_last_write_ts") || "0");
+      const hasPendingNilaiDirty = localStorage.getItem("pai_lms_nilai_cloud_dirty") === "1";
       const hasRecentLocalNilaiWrite =
-        !isNaN(lastNilaiWriteTs) && lastNilaiWriteTs > 0 && Date.now() - lastNilaiWriteTs < 15000;
+        !isNaN(lastNilaiWriteTs) && lastNilaiWriteTs > 0 && Date.now() - lastNilaiWriteTs < 30000;
 
-      if (hasRecentLocalNilaiWrite) {
-        autoSyncRekapNilaiToSupabase(DataService.getRekapNilai()).catch(() => {});
-        autoSyncNilaiParalelToSupabase(DataService.getNilaiSemesterParalel()).catch(() => {});
+      const localRekap = rekapNilaiRef.current.length > 0 ? rekapNilaiRef.current : DataService.getRekapNilai();
+      const localParalel =
+        nilaiParalelListRef.current.length > 0 ? nilaiParalelListRef.current : DataService.getNilaiSemesterParalel();
+
+      const cloudRekapTs = full.rekapUpdatedAt || 0;
+      const cloudParalelTs = full.paralelUpdatedAt || 0;
+      const hasNewerLocalThanCloud =
+        !isNaN(lastNilaiWriteTs) &&
+        lastNilaiWriteTs > 0 &&
+        ((cloudRekapTs > 0 && lastNilaiWriteTs > cloudRekapTs + 2000) ||
+          (cloudParalelTs > 0 && lastNilaiWriteTs > cloudParalelTs + 2000));
+
+      const cloudParalelIds = new Set((full.nilaiParalelList || []).map((r) => r.id));
+      const hasLocalUploadedParalelMissingFromCloud = localParalel.some(
+        (r) => !r.isDeleted && r.id?.startsWith("nil_upl_") && !cloudParalelIds.has(r.id)
+      );
+      const cloudRekapKeys = new Set(
+        (full.rekapNilai || []).map((r) =>
+          getRecordIdentityKey({ siswaNisn: r.siswaNisn, siswaNama: r.siswaNama, kelas: r.kelasId })
+        )
+      );
+      const hasLocalUploadedRekapMissingFromCloud = localRekap.some((r) => {
+        const isUpl = (r.siswaNisn || "").toUpperCase().startsWith("UPL_");
+        if (!isUpl) return false;
+        const k = getRecordIdentityKey({ siswaNisn: r.siswaNisn, siswaNama: r.siswaNama, kelas: r.kelasId });
+        return k ? !cloudRekapKeys.has(k) : false;
+      });
+
+      if (
+        hasPendingNilaiDirty ||
+        hasRecentLocalNilaiWrite ||
+        hasNewerLocalThanCloud ||
+        hasLocalUploadedParalelMissingFromCloud ||
+        hasLocalUploadedRekapMissingFromCloud
+      ) {
+        await syncNilaiDatasetsToCloud(localRekap, localParalel);
       } else {
         if (full.rekapNilai && full.rekapNilai.length > 0) {
+          rekapNilaiRef.current = full.rekapNilai;
           setRekapNilai(full.rekapNilai);
           DataService.saveRekapNilai(full.rekapNilai);
         }
         if (full.nilaiParalelList && full.nilaiParalelList.length > 0) {
+          nilaiParalelListRef.current = full.nilaiParalelList;
           setNilaiParalelList(full.nilaiParalelList);
           DataService.saveNilaiSemesterParalel(full.nilaiParalelList);
         }
@@ -978,7 +1176,7 @@ export default function App() {
       let rekapChanged = false;
       const rekapMap = new Map<string, RekapNilaiTotal>();
       prevRekap.forEach((r) => {
-        const k = normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim();
+        const k = getRecordIdentityKey({ siswaNisn: r.siswaNisn, siswaNama: r.siswaNama, kelas: r.kelasId });
         if (k) rekapMap.set(k, r);
       });
 
@@ -986,11 +1184,10 @@ export default function App() {
       const newRekap: RekapNilaiTotal[] = [];
 
       students.forEach((st, idx) => {
-        const cleanNisn = (st.nisn || "").trim();
-        const normKey = normalizeNisnMatch(cleanNisn) || cleanNisn;
-        const existing = rekapMap.get(normKey);
+        const normKey = getRecordIdentityKey({ siswaNisn: st.nisn, siswaNama: st.nama, kelas: st.kelasId });
+        const existing = normKey ? rekapMap.get(normKey) : undefined;
         if (existing) {
-          usedKeys.add(normKey);
+          if (normKey) usedKeys.add(normKey);
           if (
             existing.siswaNisn !== st.nisn ||
             existing.siswaNama !== st.nama ||
@@ -1003,7 +1200,7 @@ export default function App() {
           }
         } else {
           rekapChanged = true;
-          usedKeys.add(normKey);
+          if (normKey) usedKeys.add(normKey);
           const baseScore = 78 + ((idx * 3) % 15);
           newRekap.push({
             siswaNisn: st.nisn,
@@ -1021,7 +1218,7 @@ export default function App() {
         }
       });
 
-      // Preserve any uploaded/external rekap records whose NISN is not in Data Siswa
+      // Preserve any uploaded/external rekap records whose identity is not in Data Siswa
       rekapMap.forEach((rec, key) => {
         if (!usedKeys.has(key)) {
           newRekap.push(rec);
@@ -1029,8 +1226,10 @@ export default function App() {
       });
 
       if (!rekapChanged && newRekap.length === prevRekap.length) {
+        rekapNilaiRef.current = prevRekap;
         return prevRekap;
       }
+      rekapNilaiRef.current = newRekap;
       DataService.saveRekapNilai(newRekap);
       return newRekap;
     });
@@ -1041,14 +1240,18 @@ export default function App() {
       prevParalel
         .filter((r) => !r.isDeleted)
         .forEach((r) => {
-          const nKey = normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim();
-          paralelMap.set(`${nKey}_${r.semester || "1"}`, r);
+          const nKey = getRecordIdentityKey({
+            siswaNisn: r.siswaNisn,
+            siswaNama: r.siswaNama,
+            kelas: r.kelasParalel
+          });
+          if (nKey) paralelMap.set(`${nKey}_${r.semester || "1"}`, r);
         });
 
       const updatedParalelList = [...prevParalel];
       students.forEach((st, idx) => {
-        const cleanNisn = (st.nisn || "").trim();
-        const nKey = normalizeNisnMatch(cleanNisn) || cleanNisn;
+        const nKey = getRecordIdentityKey({ siswaNisn: st.nisn, siswaNama: st.nama, kelas: st.kelasId });
+        if (!nKey) return;
         const key = `${nKey}_1`;
         const existing = paralelMap.get(key);
         if (existing) {
@@ -1072,7 +1275,8 @@ export default function App() {
           const wasDeleted = updatedParalelList.some(
             (r) =>
               r.isDeleted &&
-              (normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim()) === nKey &&
+              getRecordIdentityKey({ siswaNisn: r.siswaNisn, siswaNama: r.siswaNama, kelas: r.kelasParalel }) ===
+                nKey &&
               (r.semester || "1") === "1"
           );
           if (wasDeleted) return;
@@ -1103,7 +1307,11 @@ export default function App() {
         }
       });
 
-      if (!paralelChanged) return prevParalel;
+      if (!paralelChanged) {
+        nilaiParalelListRef.current = prevParalel;
+        return prevParalel;
+      }
+      nilaiParalelListRef.current = updatedParalelList;
       DataService.saveNilaiSemesterParalel(updatedParalelList);
       return updatedParalelList;
     });
@@ -1620,110 +1828,223 @@ export default function App() {
     autoSyncWorshipToSupabase(updated).catch(() => {});
   };
 
-  const syncRekapUpdatesToParalel = (updatedRecords: RekapNilaiTotal[]) => {
+  const syncRekapUpdatesToParalel = (updatedRecords: RekapNilaiTotal[], currentRekapSnapshot?: RekapNilaiTotal[]) => {
     if (!updatedRecords || updatedRecords.length === 0) return;
     const byNisn = new Map<string, RekapNilaiTotal>();
+    const byNameClass: { nameKey: string; kelasId: string; rec: RekapNilaiTotal }[] = [];
     updatedRecords.forEach((r) => {
-      const k = normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim();
+      const k = getRecordIdentityKey({ siswaNisn: r.siswaNisn, siswaNama: r.siswaNama, kelas: r.kelasId });
       if (k) byNisn.set(k, r);
+      const nk = normalizeNameForMatch(r.siswaNama);
+      if (nk) byNameClass.push({ nameKey: nk, kelasId: r.kelasId || "", rec: r });
     });
 
-    setNilaiParalelList((prev) => {
-      let changed = false;
-      const seenKeys = new Set<string>();
-      const next = prev.map((pRec) => {
-        if (pRec.isDeleted) return pRec;
-        const k = normalizeNisnMatch(pRec.siswaNisn) || (pRec.siswaNisn || "").trim();
-        seenKeys.add(k);
-        const r = byNisn.get(k);
-        if (!r) return pRec;
-        const newPts = Math.min(100, Math.max(0, Number(r.sumatifPts) || 0));
-        const newPas = Math.min(100, Math.max(0, Number(r.sumatifPas) || 0));
-        if (pRec.pts !== newPts || pRec.pas !== newPas) {
-          changed = true;
-          return { ...pRec, pts: newPts, pas: newPas };
-        }
-        return pRec;
+    const prev = nilaiParalelListRef.current || [];
+    let changed = false;
+    const matchedRekapKeys = new Set<string>();
+
+    const next = prev.map((pRec) => {
+      if (pRec.isDeleted) return pRec;
+      const k = getRecordIdentityKey({
+        siswaNisn: pRec.siswaNisn,
+        siswaNama: pRec.siswaNama,
+        kelas: pRec.kelasParalel
       });
-      if (!changed) return prev;
-      DataService.saveNilaiSemesterParalel(next);
-      autoSyncNilaiParalelToSupabase(next).catch(() => {});
-      return next;
+      let r = k ? byNisn.get(k) : undefined;
+      if (!r) {
+        const pName = normalizeNameForMatch(pRec.siswaNama);
+        const found = byNameClass.find(
+          (entry) => entry.nameKey === pName && isClassIdMatch(entry.kelasId, pRec.kelasParalel)
+        );
+        if (found) r = found.rec;
+      }
+      if (!r) return pRec;
+
+      const rKey = getRecordIdentityKey({ siswaNisn: r.siswaNisn, siswaNama: r.siswaNama, kelas: r.kelasId });
+      if (rKey) matchedRekapKeys.add(rKey);
+
+      const newPts = Math.min(100, Math.max(0, Number(r.sumatifPts) || 0));
+      const newPas = Math.min(100, Math.max(0, Number(r.sumatifPas) || 0));
+      const kuisScore = Math.min(100, Math.max(0, Number(r.formatifKuis) || 0));
+      const tugasScore = Math.min(100, Math.max(0, Number(r.formatifTugas) || 0));
+      const nextNama = r.siswaNama || pRec.siswaNama;
+      const nextKelas = r.kelasId || pRec.kelasParalel;
+
+      const curUhAvg = calcNonZeroAvg(pRec.uhList);
+      const curTAvg = calcNonZeroAvg(pRec.tList);
+      const nextUhList =
+        curUhAvg !== kuisScore
+          ? kuisScore > 0
+            ? [kuisScore, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            : Array(10).fill(0)
+          : pRec.uhList;
+      const nextTList =
+        curTAvg !== tugasScore
+          ? tugasScore > 0
+            ? [tugasScore, 0, 0, 0, 0]
+            : Array(5).fill(0)
+          : pRec.tList;
+
+      if (
+        pRec.pts !== newPts ||
+        pRec.pas !== newPas ||
+        pRec.siswaNama !== nextNama ||
+        pRec.kelasParalel !== nextKelas ||
+        nextUhList !== pRec.uhList ||
+        nextTList !== pRec.tList
+      ) {
+        changed = true;
+        return {
+          ...pRec,
+          siswaNama: nextNama,
+          kelasParalel: nextKelas,
+          uhList: nextUhList,
+          tList: nextTList,
+          pts: newPts,
+          pas: newPas,
+          isDeleted: false
+        };
+      }
+      return pRec;
     });
+
+    // Ensure uploaded RekapNilai records that do not exist yet in nilaiParalelList are created
+    byNisn.forEach((r, k) => {
+      if (matchedRekapKeys.has(k)) return;
+      changed = true;
+      matchedRekapKeys.add(k);
+      const kuisScore = Math.min(100, Math.max(0, Number(r.formatifKuis) || 0));
+      const tugasScore = Math.min(100, Math.max(0, Number(r.formatifTugas) || 0));
+      next.push({
+        id: `nil_upl_${r.siswaNisn}_sem1_${r.kelasId || "VII-A"}`,
+        siswaNisn: r.siswaNisn,
+        siswaNama: r.siswaNama,
+        kelasParalel: r.kelasId || "VII-A",
+        semester: "1",
+        mapel: "PAI dan Budi Pekerti",
+        uhList: [kuisScore, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        tList: [tugasScore, 0, 0, 0, 0],
+        uhDates: [
+          "2026-07-20", "2026-08-03", "2026-08-18", "2026-09-01", "2026-09-15",
+          "2026-09-29", "2026-10-13", "2026-10-27", "2026-11-10", "2026-11-24"
+        ],
+        tDates: ["2026-07-27", "2026-08-25", "2026-09-22", "2026-10-20", "2026-11-17"],
+        pts: Math.min(100, Math.max(0, Number(r.sumatifPts) || 0)),
+        ptsDate: "2026-10-05",
+        pas: Math.min(100, Math.max(0, Number(r.sumatifPas) || 0)),
+        pasDate: "2026-12-15",
+        kkm: 75,
+        isDeleted: false
+      });
+    });
+
+    const rekapForCloud = currentRekapSnapshot || rekapNilaiRef.current;
+    if (changed) {
+      nilaiParalelListRef.current = next;
+      DataService.saveNilaiSemesterParalel(next);
+      setNilaiParalelList(next);
+      syncNilaiDatasetsToCloud(rekapForCloud, next);
+    } else {
+      syncNilaiDatasetsToCloud(rekapForCloud, prev);
+    }
   };
 
   const handleUpdateNilai = (updatedRec: RekapNilaiTotal) => {
     const cleanTargetNisn = (updatedRec.siswaNisn || "").trim();
-    const normTargetNisn = normalizeNisnMatch(cleanTargetNisn) || cleanTargetNisn;
+    const normTargetKey = getRecordIdentityKey({
+      siswaNisn: cleanTargetNisn,
+      siswaNama: updatedRec.siswaNama,
+      kelas: updatedRec.kelasId
+    });
     const normalizedRec: RekapNilaiTotal = { ...updatedRec, siswaNisn: cleanTargetNisn };
 
     markNilaiLocalWrite();
-    setRekapNilai((prev) => {
-      const exists = prev.some(
-        (rec) => (normalizeNisnMatch(rec.siswaNisn) || (rec.siswaNisn || "").trim()) === normTargetNisn
-      );
-      const updated = exists
-        ? prev.map((rec) =>
-            (normalizeNisnMatch(rec.siswaNisn) || (rec.siswaNisn || "").trim()) === normTargetNisn
-              ? normalizedRec
-              : rec
-          )
-        : [...prev, normalizedRec];
-      DataService.saveRekapNilai(updated);
-      autoSyncRekapNilaiToSupabase(updated).catch(() => {});
-      return updated;
-    });
-    syncRekapUpdatesToParalel([normalizedRec]);
+    const prev = rekapNilaiRef.current || [];
+    const exists = prev.some(
+      (rec) =>
+        getRecordIdentityKey({ siswaNisn: rec.siswaNisn, siswaNama: rec.siswaNama, kelas: rec.kelasId }) ===
+        normTargetKey
+    );
+    const updated = exists
+      ? prev.map((rec) =>
+          getRecordIdentityKey({ siswaNisn: rec.siswaNisn, siswaNama: rec.siswaNama, kelas: rec.kelasId }) ===
+          normTargetKey
+            ? normalizedRec
+            : rec
+        )
+      : [...prev, normalizedRec];
+
+    rekapNilaiRef.current = updated;
+    DataService.saveRekapNilai(updated);
+    setRekapNilai(updated);
+    syncRekapUpdatesToParalel([normalizedRec], updated);
   };
 
   const handleBulkUpdateNilai = (importedRecords: RekapNilaiTotal[]) => {
     if (!importedRecords || importedRecords.length === 0) return;
     markNilaiLocalWrite();
-    setRekapNilai((prev) => {
-      const recordMap = new Map<string, RekapNilaiTotal>();
-      prev.forEach((r) => {
-        const k = normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim();
-        if (k) recordMap.set(k, r);
-      });
-      importedRecords.forEach((imp) => {
-        const rawKey = (imp.siswaNisn || "").trim();
-        const key = normalizeNisnMatch(rawKey) || rawKey;
-        if (key) {
-          recordMap.set(key, { ...imp, siswaNisn: rawKey });
-        }
-      });
-      const merged = Array.from(recordMap.values());
-      DataService.saveRekapNilai(merged);
-      autoSyncRekapNilaiToSupabase(merged).catch(() => {});
-      return merged;
+    const recordMap = new Map<string, RekapNilaiTotal>();
+    (rekapNilaiRef.current || []).forEach((r) => {
+      const k = getRecordIdentityKey({ siswaNisn: r.siswaNisn, siswaNama: r.siswaNama, kelas: r.kelasId });
+      if (k) recordMap.set(k, r);
     });
-    syncRekapUpdatesToParalel(importedRecords);
+    importedRecords.forEach((imp) => {
+      const rawKey = (imp.siswaNisn || "").trim();
+      const key = getRecordIdentityKey({ siswaNisn: rawKey, siswaNama: imp.siswaNama, kelas: imp.kelasId });
+      if (!key) return;
+      let matchedKey = recordMap.has(key) ? key : "";
+      if (!matchedKey) {
+        const impName = normalizeNameForMatch(imp.siswaNama);
+        for (const [k, existing] of recordMap.entries()) {
+          if (
+            impName &&
+            normalizeNameForMatch(existing.siswaNama) === impName &&
+            isClassIdMatch(existing.kelasId, imp.kelasId)
+          ) {
+            matchedKey = k;
+            break;
+          }
+        }
+      }
+      if (matchedKey && matchedKey !== key) {
+        recordMap.delete(matchedKey);
+      }
+      recordMap.set(key, { ...imp, siswaNisn: rawKey });
+    });
+    const merged = Array.from(recordMap.values());
+    rekapNilaiRef.current = merged;
+    DataService.saveRekapNilai(merged);
+    setRekapNilai(merged);
+    syncRekapUpdatesToParalel(importedRecords, merged);
   };
 
   const handleDeleteNilai = (nisn: string) => {
-    const normTarget = normalizeNisnMatch(nisn) || (nisn || "").trim();
+    const rawTrimmed = (nisn || "").trim();
+    const normTarget = normalizeNisnMatch(rawTrimmed) || rawTrimmed.toLowerCase();
     markNilaiLocalWrite();
-    setRekapNilai((prev) => {
-      const updated = prev.map((rec) => {
-        if ((normalizeNisnMatch(rec.siswaNisn) || (rec.siswaNisn || "").trim()) === normTarget) {
-          return {
-            ...rec,
-            formatifKuis: 0,
-            formatifTugas: 0,
-            formatifDiskusi: 0,
-            sumatifPts: 0,
-            sumatifPas: 0,
-            hafalanJuzAmmaScore: 0,
-            praktikSholat: 0,
-            praktikWudhu: 0
-          };
-        }
-        return rec;
-      });
-      DataService.saveRekapNilai(updated);
-      autoSyncRekapNilaiToSupabase(updated).catch(() => {});
-      return updated;
+    const prev = rekapNilaiRef.current || [];
+    const updated = prev.map((rec) => {
+      const recRaw = (rec.siswaNisn || "").trim();
+      const recKey = normalizeNisnMatch(recRaw) || recRaw.toLowerCase();
+      if (recRaw === rawTrimmed || (normTarget && recKey === normTarget)) {
+        return {
+          ...rec,
+          formatifKuis: 0,
+          formatifTugas: 0,
+          formatifDiskusi: 0,
+          sumatifPts: 0,
+          sumatifPas: 0,
+          hafalanJuzAmmaScore: 0,
+          praktikSholat: 0,
+          praktikWudhu: 0
+        };
+      }
+      return rec;
     });
+    rekapNilaiRef.current = updated;
+    DataService.saveRekapNilai(updated);
+    setRekapNilai(updated);
+    syncNilaiDatasetsToCloud(updated, nilaiParalelListRef.current);
   };
 
   const handleUpdateNilaiKhusus = (updatedNk: NilaiKhususPai) => {

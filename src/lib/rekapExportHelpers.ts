@@ -23,8 +23,19 @@ export const REKAP_PAI_HEADERS = [
 ];
 
 function normalizeNisnMatch(raw?: string): string {
-  const digits = (raw || "").replace(/[^0-9]/g, "");
-  return digits ? digits.replace(/^0+/, "") || "0" : (raw || "").trim().toLowerCase();
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return "";
+  if (trimmed.toUpperCase().startsWith("UPL_")) return trimmed.toLowerCase();
+  const digits = trimmed.replace(/[^0-9]/g, "");
+  return digits ? digits.replace(/^0+/, "") || "" : trimmed.toLowerCase();
+}
+
+function getRekapIdentityKey(r: { siswaNisn?: string; siswaNama?: string; kelasId?: string }): string {
+  const norm = normalizeNisnMatch(r.siswaNisn);
+  if (norm) return norm;
+  const nama = (r.siswaNama || "").toLowerCase().replace(/\s+/g, " ").trim();
+  const kelas = (r.kelasId || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return nama ? `name:${kelas}:${nama}` : "";
 }
 
 export function getUnifiedRekapNilaiList(
@@ -37,19 +48,19 @@ export function getUnifiedRekapNilaiList(
     const rawKey = (r.siswaNisn || "").trim();
     if (rawKey) {
       exactMap.set(rawKey, r);
-      const normKey = normalizeNisnMatch(rawKey);
-      if (normKey) normMap.set(normKey, r);
     }
+    const idKey = getRekapIdentityKey(r);
+    if (idKey) normMap.set(idKey, r);
   });
 
   const matchedKeys = new Set<string>();
   const result: RekapNilaiTotal[] = studentsList.map((s) => {
     const rawNisn = (s.nisn || "").trim();
-    const normNisn = normalizeNisnMatch(rawNisn);
-    const existing = exactMap.get(rawNisn) || (normNisn ? normMap.get(normNisn) : undefined);
+    const idKey = getRekapIdentityKey({ siswaNisn: s.nisn, siswaNama: s.nama, kelasId: s.kelasId });
+    const existing = (rawNisn ? exactMap.get(rawNisn) : undefined) || (idKey ? normMap.get(idKey) : undefined);
     if (existing) {
-      matchedKeys.add((existing.siswaNisn || "").trim());
-      if (normNisn) matchedKeys.add(normNisn);
+      if ((existing.siswaNisn || "").trim()) matchedKeys.add((existing.siswaNisn || "").trim());
+      if (idKey) matchedKeys.add(idKey);
       return {
         ...existing,
         siswaNisn: s.nisn,
@@ -75,10 +86,10 @@ export function getUnifiedRekapNilaiList(
   // Preserve any additional uploaded rekap records not present in Data Siswa
   rekapList.forEach((r) => {
     const rawKey = (r.siswaNisn || "").trim();
-    const normKey = normalizeNisnMatch(rawKey);
-    if (rawKey && !matchedKeys.has(rawKey) && (!normKey || !matchedKeys.has(normKey))) {
-      matchedKeys.add(rawKey);
-      if (normKey) matchedKeys.add(normKey);
+    const idKey = getRekapIdentityKey(r);
+    if (idKey && !matchedKeys.has(idKey) && (!rawKey || !matchedKeys.has(rawKey))) {
+      if (rawKey) matchedKeys.add(rawKey);
+      matchedKeys.add(idKey);
       result.push(r);
     }
   });

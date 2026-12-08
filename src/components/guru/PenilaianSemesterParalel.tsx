@@ -101,10 +101,11 @@ export default function PenilaianSemesterParalel({
     return Array.from({ length: 5 }, (_, i) => arr[i] || (fallbackUhDates && fallbackUhDates[10 + i]) || defaultTDates[i] || "");
   };
 
-  // Helper to ensure 10 UH scores
+  // Helper to ensure 10 UH scores (only pad with 0 when explicit partial list was uploaded)
   const ensure10Uh = (list?: number[]): number[] => {
     const arr = Array.isArray(list) ? [...list] : [];
-    return Array.from({ length: 10 }, (_, i) => (typeof arr[i] === "number" ? arr[i] : 80));
+    const padVal = arr.length > 0 ? 0 : 80;
+    return Array.from({ length: 10 }, (_, i) => (typeof arr[i] === "number" ? arr[i] : padVal));
   };
 
   // Helper to ensure 5 Tugas scores (with backward compatibility for previous 12 UH list)
@@ -113,15 +114,12 @@ export default function PenilaianSemesterParalel({
       return tList.slice(0, 5);
     }
     const arr = Array.isArray(tList) ? [...tList] : [];
+    if (arr.length > 0) {
+      return Array.from({ length: 5 }, (_, i) => (typeof arr[i] === "number" ? arr[i] : 0));
+    }
     const fb0 = (uhList && typeof uhList[10] === "number") ? uhList[10] : 82;
     const fb1 = (uhList && typeof uhList[11] === "number") ? uhList[11] : 85;
-    return [
-      typeof arr[0] === "number" ? arr[0] : fb0,
-      typeof arr[1] === "number" ? arr[1] : fb1,
-      typeof arr[2] === "number" ? arr[2] : 85,
-      typeof arr[3] === "number" ? arr[3] : 85,
-      typeof arr[4] === "number" ? arr[4] : 85
-    ];
+    return [fb0, fb1, 85, 85, 85];
   };
 
   // Helper to get Indonesian day name and info
@@ -245,16 +243,52 @@ export default function PenilaianSemesterParalel({
   const [uploadRawText, setUploadRawText] = useState<string>("");
   const [uploadParsedList, setUploadParsedList] = useState<NilaiSemesterParalel[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadSkippedInfo, setUploadSkippedInfo] = useState<string | null>(null);
   const [uploadTargetKelas, setUploadTargetKelas] = useState<string>("Semua");
   const lastUploadMatrixRef = React.useRef<unknown[][] | null>(null);
+  const lastUploadSheetsRef = React.useRef<{ sheetName: string; matrix: unknown[][] }[] | null>(null);
 
   const normalizeNisnMatch = (raw?: string): string => {
-    const digits = (raw || "").replace(/[^0-9]/g, "");
-    return digits ? digits.replace(/^0+/, "") || "0" : (raw || "").trim().toLowerCase();
+    const trimmed = (raw || "").trim();
+    if (!trimmed) return "";
+    if (trimmed.toUpperCase().startsWith("UPL_")) return trimmed.toLowerCase();
+    const digits = trimmed.replace(/[^0-9]/g, "");
+    if (!digits) return trimmed.toLowerCase();
+    const withoutLeadingZeros = digits.replace(/^0+/, "");
+    return withoutLeadingZeros || "";
   };
 
   const normalizeNameKey = (raw?: string): string =>
-    (raw || "").trim().toLowerCase().replace(/\s+/g, " ");
+    (raw || "")
+      .replace(/\u00A0/g, " ")
+      .toLowerCase()
+      .replace(/[.,'`"()\-_/]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  const compactAlphaNumName = (raw?: string): string =>
+    (raw || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+  const normalizeMapelName = (raw?: string): string => {
+    const clean = (raw || "").replace(/\s+/g, " ").trim();
+    if (!clean) return selectedMapel;
+    const lower = clean.toLowerCase();
+    if (/\bpai\b|agama\s*islam|budi\s*pekerti/i.test(lower)) return "PAI dan Budi Pekerti";
+    if (/al-?\s*qur'?an|quran\s*hadis/i.test(lower)) return "Al-Qur'an Hadis";
+    if (/akidah|aqidah/i.test(lower)) return "Akidah Akhlak";
+    if (/fiqih|fikih/i.test(lower)) return "Fiqih";
+    if (/sejarah|\bski\b/i.test(lower)) return "Sejarah Kebudayaan Islam";
+    return clean;
+  };
+
+  const getParalelIdentityKey = (r: { siswaNisn?: string; siswaNama?: string; kelasParalel?: string; id?: string }): string => {
+    const nKey = normalizeNisnMatch(r.siswaNisn);
+    if (nKey) return nKey;
+    const nameKey = normalizeNameKey(r.siswaNama);
+    const clsKey = normalizeClassId(r.kelasParalel);
+    if (nameKey) return `name:${clsKey}:${nameKey}`;
+    return (r.id || "").trim() || `anon_${Math.random()}`;
+  };
 
   // Inline Direct Table Edit Handler
   const handleInlineScoreChange = (
@@ -374,21 +408,22 @@ export default function PenilaianSemesterParalel({
     setTimeout(() => setToastMessage(null), 4000);
   };
 
-  // Helper to normalize and match class IDs flexibly (e.g. VII-A, Kelas 7 A, 7A -> 7A)
+  // Helper to normalize and match class IDs flexibly (e.g. VII-A, Kelas 7 A, VII/A, 7A -> 7A)
   const normalizeClassId = (rawId?: string): string => {
     if (!rawId) return "";
     let cleaned = rawId
+      .replace(/\u00A0/g, " ")
       .toUpperCase()
       .trim()
-      .replace(/^(KELAS|ROMBEL|KLS)\s+/i, "");
+      .replace(/^(KELAS|ROMBEL|KLS)[\s:.\-/]+/i, "");
     cleaned = cleaned
       .replace(/\bVIII\b/g, "8")
-      .replace(/^VIII(?=[\s\-._A-Z0-9])/g, "8")
+      .replace(/^VIII(?=[\s\-._/:,A-Z0-9])/g, "8")
       .replace(/\bVII\b/g, "7")
-      .replace(/^VII(?=[\s\-._A-Z0-9])/g, "7")
+      .replace(/^VII(?=[\s\-._/:,A-Z0-9])/g, "7")
       .replace(/\bIX\b/g, "9")
-      .replace(/^IX(?=[\s\-._A-Z0-9])/g, "9");
-    return cleaned.replace(/[\s\-._]+/g, "");
+      .replace(/^IX(?=[\s\-._/:,A-Z0-9])/g, "9");
+    return cleaned.replace(/[\s\-._/:,()]+/g, "");
   };
 
   const isClassMatch = (classA?: string, classB?: string): boolean => {
@@ -584,28 +619,31 @@ export default function PenilaianSemesterParalel({
   // Sync / generate records from DATA SISWA while preserving uploaded records
   const activeRecords = useMemo(() => {
     const validClassIds = (classes || []).map((c) => c.id);
-    if (validClassIds.length === 0) return [];
 
     // Get students matching registered classes in Data Kelas and selected parallel class
-    const matchingStudents = (students || []).filter((st) => {
-      const isRegistered = validClassIds.some((cId) => isClassMatch(st.kelasId, cId));
-      if (!isRegistered) return false;
-      if (selectedKelasParalel === "Semua") return true;
-      return isClassMatch(st.kelasId, selectedKelasParalel);
-    });
+    const matchingStudents =
+      validClassIds.length === 0
+        ? []
+        : (students || []).filter((st) => {
+            const isRegistered = validClassIds.some((cId) => isClassMatch(st.kelasId, cId));
+            if (!isRegistered) return false;
+            if (selectedKelasParalel === "Semua") return true;
+            return isClassMatch(st.kelasId, selectedKelasParalel);
+          });
 
     // Include stored records matching semester & mapel (preserving uploaded records even for external/newly imported students)
     let list = nilaiParalelList.filter((r) => {
       const isRegistered =
+        validClassIds.length === 0 ||
         validClassIds.some((cId) => isClassMatch(r.kelasParalel, cId)) ||
         r.id?.startsWith("nil_upl_");
       if (!isRegistered) return false;
 
       return (
         !r.isDeleted &&
-        r.semester === selectedSemester &&
+        (r.semester || "1") === selectedSemester &&
         (selectedKelasParalel === "Semua" || isClassMatch(r.kelasParalel, selectedKelasParalel)) &&
-        r.mapel === selectedMapel
+        normalizeMapelName(r.mapel) === selectedMapel
       );
     });
 
@@ -647,13 +685,14 @@ export default function PenilaianSemesterParalel({
       }
     });
 
-    // Ensure dates exist, student names & class match Data Siswa, and deduplicate by normalized (nisn, semester, mapel)
+    // Ensure dates exist, student names & class match Data Siswa, and deduplicate by normalized (identity, semester, mapel)
     const dedupMap = new Map<string, NilaiSemesterParalel>();
     list.forEach((r) => {
-      const rNisnKey = normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim();
-      const matchSt = students.find(
-        (st) => (normalizeNisnMatch(st.nisn) || (st.nisn || "").trim()) === rNisnKey
-      );
+      const rIdKey = getParalelIdentityKey(r);
+      const rNisnKey = normalizeNisnMatch(r.siswaNisn);
+      const matchSt = rNisnKey
+        ? students.find((st) => normalizeNisnMatch(st.nisn) === rNisnKey)
+        : undefined;
       const canonicalClass =
         availableClassesList.find((c) => isClassMatch(c.id, matchSt?.kelasId || r.kelasParalel))?.id ||
         matchSt?.kelasId ||
@@ -664,6 +703,7 @@ export default function PenilaianSemesterParalel({
         siswaNisn: matchSt ? matchSt.nisn : r.siswaNisn,
         siswaNama: matchSt ? matchSt.nama : r.siswaNama,
         kelasParalel: canonicalClass,
+        mapel: normalizeMapelName(r.mapel),
         uhList: ensure10Uh(r.uhList),
         tList: ensure5T(r.tList, r.uhList),
         uhDates: ensure10UhDates(r.uhDates),
@@ -671,7 +711,7 @@ export default function PenilaianSemesterParalel({
         ptsDate: r.ptsDate || "2026-10-05",
         pasDate: r.pasDate || "2026-12-15"
       };
-      const key = `${rNisnKey}::${r.semester}::${r.mapel}`;
+      const key = `${rIdKey}::${r.semester || "1"}::${normalizedRec.mapel}`;
       dedupMap.set(key, normalizedRec);
     });
     list = Array.from(dedupMap.values());
@@ -1265,272 +1305,733 @@ export default function PenilaianSemesterParalel({
   };
 
   // Upload / Import Nilai Paralel Helpers
+  const cellToCleanString = (val: unknown): string => {
+    if (val === undefined || val === null) return "";
+    if (typeof val === "number") {
+      if (!isFinite(val)) return "";
+      if (Number.isInteger(val) && Math.abs(val) >= 1e9) {
+        return val.toFixed(0);
+      }
+      return String(val);
+    }
+    return String(val)
+      .replace(/^\uFEFF/, "")
+      .replace(/\u00A0/g, " ")
+      .trim();
+  };
+
   const clampScoreVal = (val: unknown, fallback = 0): number => {
-    if (val === undefined || val === null || val === "") return fallback;
-    const num = Number(String(val).replace(",", ".").trim());
+    const raw = cellToCleanString(val).replace(/%$/, "").replace(",", ".").trim();
+    if (!raw) return fallback;
+    const num = Number(raw);
     if (isNaN(num)) return fallback;
     return Math.min(100, Math.max(0, Math.round(num)));
   };
 
   const hasScoreInput = (val: unknown): boolean => {
-    if (val === undefined || val === null) return false;
-    const s = String(val).trim();
-    if (s === "" || s === "-") return false;
+    const s = cellToCleanString(val).replace(/%$/, "");
+    if (!s || s === "-") return false;
     const num = Number(s.replace(",", "."));
     return !isNaN(num);
   };
 
   const cleanUploadedNisn = (raw: unknown): string => {
-    return String(raw ?? "")
+    let s = cellToCleanString(raw)
       .replace(/^="/, "")
+      .replace(/^'/, "")
       .replace(/"$/, "")
-      .replace(/[^0-9]/g, "")
       .trim();
+    if (/^\d+(?:[.,]\d+)?[eE][+-]?\d+$/.test(s)) {
+      const n = Number(s.replace(",", "."));
+      if (isFinite(n)) s = Math.round(n).toFixed(0);
+    }
+    const digits = s.replace(/[^0-9]/g, "").trim();
+    if (!digits || /^0+$/.test(digits)) return "";
+    return digits;
   };
 
-  const parseParalelMatrixRows = (matrix: unknown[][], targetKelasOverride?: string) => {
-    lastUploadMatrixRef.current = matrix;
-    const effectiveTarget = targetKelasOverride ?? uploadTargetKelas;
-    const rows = matrix
-      .map((r) => (Array.isArray(r) ? r.map((c) => String(c ?? "").trim()) : []))
-      .filter((r) => r.some((c) => c !== ""));
+  // True quote-aware RFC-4180 parser handling embedded newlines inside quoted cells
+  const parseDelimitedTextToMatrix = (text: string): string[][] => {
+    const cleanText = text.replace(/^\uFEFF/, "");
+    if (!cleanText.trim()) return [];
 
-    if (rows.length === 0) {
-      setUploadError("Berkas atau data yang ditempel masih kosong.");
-      setUploadParsedList([]);
-      return;
-    }
-
-    let headerIdx = -1;
-    let nisnCol = -1;
-    let namaCol = -1;
-    let kelasCol = -1;
-    let semesterCol = -1;
-    let mapelCol = -1;
-    const uhCols: number[] = Array(10).fill(-1);
-    const tCols: number[] = Array(5).fill(-1);
-    let ptsCol = -1;
-    let pasCol = -1;
-
-    for (let i = 0; i < Math.min(rows.length, 15); i++) {
-      const lowerRow = rows[i].map((c) => c.toLowerCase().trim());
-      const looksLikeHeader = lowerRow.some(
-        (c) =>
-          c.includes("nisn") ||
-          c.includes("nama") ||
-          c.includes("peserta didik") ||
-          /^uh\s*0*1$/i.test(c) ||
-          /^ph\s*0*1$/i.test(c) ||
-          c === "pts" ||
-          c === "uts" ||
-          c === "pas" ||
-          c === "uas"
-      );
-      if (looksLikeHeader) {
-        headerIdx = i;
-        lowerRow.forEach((cell, idx) => {
-          const compact = cell.replace(/\s+/g, "");
-          if (cell.includes("nisn") && nisnCol === -1) nisnCol = idx;
-          else if (
-            (cell.includes("nama") || cell === "siswa" || cell.includes("peserta didik") || cell === "murid") &&
-            namaCol === -1
-          ) {
-            namaCol = idx;
-          } else if ((cell.includes("kelas") || cell.includes("rombel")) && kelasCol === -1) {
-            kelasCol = idx;
-          } else if (cell.includes("semester") && semesterCol === -1) {
-            semesterCol = idx;
-          } else if ((cell.includes("mapel") || cell.includes("mata pelajaran")) && mapelCol === -1) {
-            mapelCol = idx;
-          } else if (/^(uh|ph)0*([1-9]|10)$/.test(compact) || /^ulangan0*([1-9]|10)$/.test(compact)) {
-            const uIdx = parseInt(compact.replace(/[^0-9]/g, ""), 10) - 1;
-            if (uIdx >= 0 && uIdx < 10) uhCols[uIdx] = idx;
-          } else if (/^t0*([1-5])$/.test(compact) || /^tugas0*([1-5])$/.test(compact)) {
-            const tIdx = parseInt(compact.replace(/[^0-9]/g, ""), 10) - 1;
-            if (tIdx >= 0 && tIdx < 5) tCols[tIdx] = idx;
-          } else if (
-            (compact === "pts" || compact === "uts" || cell.includes("tengah semester")) &&
-            ptsCol === -1
-          ) {
-            ptsCol = idx;
-          } else if (
-            (compact === "pas" || compact === "uas" || compact === "sas" || cell.includes("akhir semester")) &&
-            pasCol === -1
-          ) {
-            pasCol = idx;
-          }
-        });
-        break;
+    let inQ = false;
+    let tabCount = 0;
+    let semiCount = 0;
+    let commaCount = 0;
+    const scanLen = Math.min(cleanText.length, 4000);
+    for (let i = 0; i < scanLen; i++) {
+      const ch = cleanText[i];
+      if (ch === '"') inQ = !inQ;
+      else if (!inQ) {
+        if (ch === "\t") tabCount++;
+        else if (ch === ";") semiCount++;
+        else if (ch === ",") commaCount++;
       }
     }
 
-    const startRow = headerIdx >= 0 ? headerIdx + 1 : 0;
-    const parsed: NilaiSemesterParalel[] = [];
+    const delimiter =
+      tabCount >= semiCount && tabCount >= commaCount && tabCount > 0
+        ? "\t"
+        : semiCount >= commaCount && semiCount > 0
+        ? ";"
+        : ",";
 
-    for (let i = startRow; i < rows.length; i++) {
-      const cols = rows[i];
-      const joined = cols.join(" ").toLowerCase();
-      if (
-        joined.includes("rekapitulasi penilaian") ||
-        joined.includes("kkm acuan") ||
-        joined.includes("rata-rata") ||
-        joined.includes("mengetahui") ||
-        joined.includes("kepala upt") ||
-        joined.startsWith("nip.")
-      ) {
-        continue;
-      }
+    const matrix: string[][] = [];
+    let row: string[] = [];
+    let current = "";
+    let insideQuotes = false;
 
-      let rawNisn = "";
-      let rawNama = "";
-      let rawKelas = "";
-      let rowSem: "1" | "2" = selectedSemester;
-      let rowMapel = selectedMapel;
-      let noColOffset = 0;
+    for (let i = 0; i < cleanText.length; i++) {
+      const ch = cleanText[i];
+      const next = cleanText[i + 1];
 
-      if (headerIdx >= 0) {
-        rawNisn = nisnCol >= 0 ? cleanUploadedNisn(cols[nisnCol]) : "";
-        rawNama = namaCol >= 0 ? (cols[namaCol] || "").trim() : "";
-        rawKelas = kelasCol >= 0 ? (cols[kelasCol] || "").trim() : "";
-        if (semesterCol >= 0) {
-          const semRaw = (cols[semesterCol] || "").toLowerCase();
-          if (semRaw.includes("2") || semRaw.includes("genap")) rowSem = "2";
-          else if (semRaw.includes("1") || semRaw.includes("ganjil")) rowSem = "1";
+      if (ch === '"') {
+        if (insideQuotes && next === '"') {
+          current += '"';
+          i++;
+        } else {
+          insideQuotes = !insideQuotes;
         }
-        if (mapelCol >= 0 && cols[mapelCol]) rowMapel = cols[mapelCol].trim();
+      } else if (ch === delimiter && !insideQuotes) {
+        row.push(current.trim());
+        current = "";
+      } else if ((ch === "\r" || ch === "\n") && !insideQuotes) {
+        if (ch === "\r" && next === "\n") i++;
+        row.push(current.trim());
+        if (row.some((c) => c !== "")) {
+          matrix.push(row);
+        }
+        row = [];
+        current = "";
       } else {
-        // Without header: support [NISN, Nama, Kelas, UH1..10, T1..5, PTS, PAS] (optional leading No column)
-        const firstDigits = cleanUploadedNisn(cols[0]);
-        const hasNoCol = cols.length >= 18 && firstDigits.length <= 3 && cleanUploadedNisn(cols[1]).length >= 4;
-        noColOffset = hasNoCol ? 1 : 0;
-        rawNisn = cleanUploadedNisn(cols[noColOffset]);
-        rawNama = (cols[noColOffset + 1] || "").trim();
-        rawKelas = (cols[noColOffset + 2] || "").trim();
+        current += ch;
       }
-
-      if (!rawNisn && !rawNama) continue;
-      if (/^(no|nomor)$/i.test(rawNama) || /^(nama|nama siswa)$/i.test(rawNama)) continue;
-
-      const rawNisnKey = normalizeNisnMatch(rawNisn);
-      const rawNameKey = normalizeNameKey(rawNama);
-      const matchedStudent =
-        (rawNisnKey !== ""
-          ? students.find((s) => normalizeNisnMatch(s.nisn) === rawNisnKey)
-          : undefined) ||
-        (rawNameKey !== ""
-          ? students.find((s) => normalizeNameKey(s.nama) === rawNameKey)
-          : undefined);
-
-      const fallbackClass =
-        effectiveTarget && effectiveTarget !== "Semua"
-          ? effectiveTarget
-          : selectedKelasParalel !== "Semua"
-          ? selectedKelasParalel
-          : availableClassesList[0]?.id || classes[0]?.id || "VII-A";
-
-      const rawOrMatchedClass = matchedStudent?.kelasId || rawKelas || fallbackClass;
-      const canonicalClass =
-        availableClassesList.find((c) => isClassMatch(c.id, rawOrMatchedClass))?.id || rawOrMatchedClass;
-
-      if (
-        effectiveTarget &&
-        effectiveTarget !== "Semua" &&
-        !isClassMatch(canonicalClass, effectiveTarget) &&
-        (rawKelas !== "" || Boolean(matchedStudent?.kelasId))
-      ) {
-        continue;
-      }
-
-      const finalKelas =
-        effectiveTarget && effectiveTarget !== "Semua" && !rawKelas && !matchedStudent?.kelasId
-          ? effectiveTarget
-          : canonicalClass;
-
-      const finalNama = matchedStudent?.nama || rawNama || `Siswa ${rawNisn}`;
-      const synthSlug = `${normalizeClassId(finalKelas)}_${normalizeNameKey(finalNama).replace(/[^a-z0-9]/g, "")}`;
-      const finalNisn = matchedStudent?.nisn || rawNisn || `UPL_${synthSlug}`;
-      const finalNisnKey = normalizeNisnMatch(finalNisn) || finalNisn;
-
-      const existingMatch = nilaiParalelList.find(
-        (r) =>
-          ((normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim()) === finalNisnKey ||
-            (rawNameKey !== "" && normalizeNameKey(r.siswaNama) === rawNameKey)) &&
-          r.semester === rowSem &&
-          r.mapel === rowMapel
-      );
-
-      const prevUh = ensure10Uh(existingMatch?.uhList);
-      const prevT = ensure5T(existingMatch?.tList, existingMatch?.uhList);
-      const prevPts = existingMatch?.pts ?? 80;
-      const prevPas = existingMatch?.pas ?? 80;
-
-      let uhList: number[];
-      let tList: number[];
-      let pts: number;
-      let pas: number;
-
-      if (headerIdx >= 0) {
-        uhList = uhCols.map((cIdx, idx) =>
-          cIdx >= 0 && hasScoreInput(cols[cIdx]) ? clampScoreVal(cols[cIdx], prevUh[idx]) : prevUh[idx]
-        );
-        tList = tCols.map((cIdx, idx) =>
-          cIdx >= 0 && hasScoreInput(cols[cIdx]) ? clampScoreVal(cols[cIdx], prevT[idx]) : prevT[idx]
-        );
-        pts = ptsCol >= 0 && hasScoreInput(cols[ptsCol]) ? clampScoreVal(cols[ptsCol], prevPts) : prevPts;
-        pas = pasCol >= 0 && hasScoreInput(cols[pasCol]) ? clampScoreVal(cols[pasCol], prevPas) : prevPas;
-      } else {
-        uhList = Array.from({ length: 10 }, (_, idx) =>
-          hasScoreInput(cols[noColOffset + 3 + idx]) ? clampScoreVal(cols[noColOffset + 3 + idx], prevUh[idx]) : prevUh[idx]
-        );
-        tList = Array.from({ length: 5 }, (_, idx) =>
-          hasScoreInput(cols[noColOffset + 13 + idx]) ? clampScoreVal(cols[noColOffset + 13 + idx], prevT[idx]) : prevT[idx]
-        );
-        pts = hasScoreInput(cols[noColOffset + 18]) ? clampScoreVal(cols[noColOffset + 18], prevPts) : prevPts;
-        pas = hasScoreInput(cols[noColOffset + 19]) ? clampScoreVal(cols[noColOffset + 19], prevPas) : prevPas;
-      }
-
-      parsed.push({
-        id: existingMatch?.id || `nil_upl_${finalNisn}_sem${rowSem}_${finalKelas}`,
-        siswaNisn: finalNisn,
-        siswaNama: finalNama,
-        kelasParalel: finalKelas,
-        semester: rowSem,
-        mapel: rowMapel,
-        uhList,
-        tList,
-        uhDates: existingMatch?.uhDates || [...defaultUhDates],
-        tDates: existingMatch?.tDates || [...defaultTDates],
-        pts,
-        ptsDate: existingMatch?.ptsDate || "2026-10-05",
-        pas,
-        pasDate: existingMatch?.pasDate || "2026-12-15",
-        kkm: existingMatch?.kkm || 75,
-        isDeleted: false
-      });
     }
 
+    if (current || row.length > 0) {
+      row.push(current.trim());
+      if (row.some((c) => c !== "")) {
+        matrix.push(row);
+      }
+    }
+
+    return matrix;
+  };
+
+  const sheetToMatrixWithMerges = (ws: XLSX.WorkSheet): unknown[][] => {
+    const matrix = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: "", raw: true });
+    const merges = ws["!merges"] || [];
+    merges.forEach((m) => {
+      const anchorVal = matrix[m.s.r]?.[m.s.c];
+      const anchorStr = cellToCleanString(anchorVal);
+      if (!anchorStr) return;
+
+      const isVerticalMerge = m.e.r > m.s.r;
+      const isHeaderGroupHorizontalMerge =
+        m.s.r <= 25 &&
+        m.e.c > m.s.c &&
+        /ulangan|uh|ph|tugas|sumatif|formatif|penilaian|nilai|pts|pas/i.test(anchorStr);
+
+      if (isVerticalMerge || isHeaderGroupHorizontalMerge) {
+        for (let r = m.s.r; r <= m.e.r; r++) {
+          if (!matrix[r]) continue;
+          for (let c = m.s.c; c <= m.e.c; c++) {
+            if (r === m.s.r && c === m.s.c) continue;
+            if (cellToCleanString(matrix[r][c]) === "") {
+              matrix[r][c] = anchorVal;
+            }
+          }
+        }
+      }
+    });
+    return matrix;
+  };
+
+  type ParalelColMapState = {
+    nisnCol: number;
+    namaCol: number;
+    kelasCol: number;
+    semesterCol: number;
+    mapelCol: number;
+    uhCols: number[];
+    tCols: number[];
+    ptsCol: number;
+    pasCol: number;
+    formatifAvgCol: number;
+    tugasAvgCol: number;
+  };
+
+  const createEmptyParalelCols = (): ParalelColMapState => ({
+    nisnCol: -1,
+    namaCol: -1,
+    kelasCol: -1,
+    semesterCol: -1,
+    mapelCol: -1,
+    uhCols: Array(10).fill(-1),
+    tCols: Array(5).fill(-1),
+    ptsCol: -1,
+    pasCol: -1,
+    formatifAvgCol: -1,
+    tugasAvgCol: -1
+  });
+
+  const isMetadataNamaLabel = (cell: string): boolean =>
+    /nama\s*(sekolah|madrasah|instansi|lembaga|guru|pendidik|pengampu|kepala|wali|mapel|mata pelajaran|kabupaten|kota|provinsi)/i.test(
+      cell
+    );
+
+  const stripHeaderDateSuffix = (raw: string): string =>
+    raw
+      .split(/[\r\n]+/)[0]
+      .replace(/\([^)]*\)/g, " ")
+      .replace(/\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  const mapParalelColumnsFromRow = (lowerRow: string[], colsState: ParalelColMapState) => {
+    lowerRow.forEach((cellRaw, idx) => {
+      const cell = cellRaw.toLowerCase().trim();
+      if (!cell || cell.length > 60) return;
+
+      const cleanedTitle = stripHeaderDateSuffix(cell);
+      const compact = cleanedTitle.replace(/[\s\-_.:()]/g, "");
+      if (!compact) return;
+
+      if (
+        (cell.includes("nisn") ||
+          /\bnis\b/.test(cleanedTitle) ||
+          cleanedTitle.includes("no induk") ||
+          cleanedTitle.includes("nomor induk")) &&
+        colsState.nisnCol === -1
+      ) {
+        colsState.nisnCol = idx;
+      } else if (
+        !isMetadataNamaLabel(cleanedTitle) &&
+        (cleanedTitle.includes("nama siswa") ||
+          cleanedTitle.includes("nama peserta") ||
+          cleanedTitle.includes("nama lengkap") ||
+          cleanedTitle.includes("peserta didik") ||
+          cleanedTitle === "nama" ||
+          cleanedTitle === "siswa" ||
+          cleanedTitle === "murid") &&
+        colsState.namaCol === -1
+      ) {
+        colsState.namaCol = idx;
+      } else if (
+        (cleanedTitle === "kelas" ||
+          cleanedTitle.includes("kelas") ||
+          cleanedTitle.includes("rombel") ||
+          cleanedTitle === "kls") &&
+        !cleanedTitle.includes("wali kelas") &&
+        colsState.kelasCol === -1
+      ) {
+        colsState.kelasCol = idx;
+      } else if (cleanedTitle.includes("semester") && colsState.semesterCol === -1) {
+        colsState.semesterCol = idx;
+      } else if ((cleanedTitle.includes("mapel") || cleanedTitle.includes("mata pelajaran")) && colsState.mapelCol === -1) {
+        colsState.mapelCol = idx;
+      } else if (
+        /^(nilai)?(uh|ph|ulanganharian|ulangan|penilaianharian|formatif|sumatif|tp|lm|slm)0*([1-9]|10)$/.test(
+          compact
+        )
+      ) {
+        const uIdx = parseInt(compact.replace(/[^0-9]/g, ""), 10) - 1;
+        if (uIdx >= 0 && uIdx < 10 && colsState.uhCols[uIdx] === -1) {
+          colsState.uhCols[uIdx] = idx;
+        }
+      } else if (
+        /^(nilai)?(t|tugas|tugasterstruktur|lkpd|pr|portofolio)0*([1-5])$/.test(compact)
+      ) {
+        const tIdx = parseInt(compact.replace(/[^0-9]/g, ""), 10) - 1;
+        if (tIdx >= 0 && tIdx < 5 && colsState.tCols[tIdx] === -1) {
+          colsState.tCols[tIdx] = idx;
+        }
+      } else if (
+        (compact === "pts" ||
+          compact === "sts" ||
+          compact === "uts" ||
+          compact === "ats" ||
+          compact === "nilaipts" ||
+          compact === "nilaists" ||
+          compact === "sumatifpts" ||
+          cleanedTitle.includes("tengah semester")) &&
+        colsState.ptsCol === -1
+      ) {
+        colsState.ptsCol = idx;
+      } else if (
+        (compact === "pas" ||
+          compact === "sas" ||
+          compact === "uas" ||
+          compact === "aas" ||
+          compact === "nilaipas" ||
+          compact === "nilaisas" ||
+          compact === "sumatifpas" ||
+          cleanedTitle.includes("akhir semester")) &&
+        colsState.pasCol === -1
+      ) {
+        colsState.pasCol = idx;
+      } else if (
+        (compact === "rerataformatif" ||
+          compact === "formatifkuis" ||
+          compact === "kuis" ||
+          compact === "quiz" ||
+          compact === "reratauh" ||
+          compact === "ratauh" ||
+          compact === "nilaiformatif") &&
+        colsState.formatifAvgCol === -1
+      ) {
+        colsState.formatifAvgCol = idx;
+      } else if (
+        (compact === "formatiftugas" || compact === "tugas" || compact === "reratatugas") &&
+        colsState.tugasAvgCol === -1
+      ) {
+        colsState.tugasAvgCol = idx;
+      }
+    });
+  };
+
+  const countMappedParalelCols = (state: ParalelColMapState): number => {
+    let score = 0;
+    if (state.nisnCol >= 0) score++;
+    if (state.namaCol >= 0) score++;
+    if (state.kelasCol >= 0) score++;
+    if (state.ptsCol >= 0) score++;
+    if (state.pasCol >= 0) score++;
+    if (state.formatifAvgCol >= 0) score++;
+    if (state.tugasAvgCol >= 0) score++;
+    score += state.uhCols.filter((c) => c >= 0).length;
+    score += state.tCols.filter((c) => c >= 0).length;
+    return score;
+  };
+
+  const detectParalelHeaderAt = (rows: string[][], fromIdx: number, maxScan: number) => {
+    let bestIdx = -1;
+    let bestCols = createEmptyParalelCols();
+    let bestScore = 0;
+    let bestStartRow = fromIdx;
+    let bestHasIdentity = false;
+    let bestHasScore = false;
+
+    const limit = Math.min(rows.length, fromIdx + maxScan);
+    for (let i = fromIdx; i < limit; i++) {
+      const lowerRow = rows[i].map((c) => c.toLowerCase().trim());
+      const candidateCols = createEmptyParalelCols();
+      mapParalelColumnsFromRow(lowerRow, candidateCols);
+
+      let usedNextRow = false;
+      if (i + 1 < rows.length) {
+        const nextLower = rows[i + 1].map((c) => c.toLowerCase().trim());
+        const nextHasNisnDigits =
+          candidateCols.nisnCol >= 0 && cleanUploadedNisn(rows[i + 1][candidateCols.nisnCol]).length >= 4;
+
+        // Combine grouped parent headers (e.g., "Ulangan Harian" / "Tugas") with numeric sub-headers ("1".."10" or "1".."5")
+        let carriedGroup = "";
+        const combinedSubRow = nextLower.map((subCell, colIdx) => {
+          const parentCell = stripHeaderDateSuffix(lowerRow[colIdx] || "");
+          if (/ulangan|uh\b|ph\b|penilaian harian|formatif/i.test(parentCell)) {
+            carriedGroup = "uh";
+          } else if (/tugas|lkpd|portofolio/i.test(parentCell)) {
+            carriedGroup = "t";
+          } else if (parentCell && !/sumatif|penilaian|nilai/i.test(parentCell)) {
+            carriedGroup = "";
+          }
+          const bareNum = subCell.replace(/[\s.]/g, "");
+          if (carriedGroup === "uh" && /^(?:[1-9]|10)$/.test(bareNum)) {
+            return `uh ${bareNum}`;
+          }
+          if (carriedGroup === "t" && /^[1-5]$/.test(bareNum)) {
+            return `t ${bareNum}`;
+          }
+          return subCell;
+        });
+
+        const isNextSubHeader =
+          !nextHasNisnDigits &&
+          combinedSubRow.some((c) => {
+            const compact = stripHeaderDateSuffix(c).replace(/[\s\-_.:()]/g, "");
+            return (
+              /^(uh|ph|formatif|sumatif|tp|lm)0*([1-9]|10)$/.test(compact) ||
+              /^(t|tugas|lkpd|pr)0*([1-5])$/.test(compact) ||
+              compact === "pts" ||
+              compact === "sts" ||
+              compact === "pas" ||
+              compact === "sas"
+            );
+          });
+        if (isNextSubHeader) {
+          mapParalelColumnsFromRow(combinedSubRow, candidateCols);
+          usedNextRow = true;
+        }
+      }
+
+      const colScore = countMappedParalelCols(candidateCols);
+      const hasIdentityCol = candidateCols.nisnCol >= 0 || candidateCols.namaCol >= 0;
+      const hasScoreCol =
+        candidateCols.ptsCol >= 0 ||
+        candidateCols.pasCol >= 0 ||
+        candidateCols.formatifAvgCol >= 0 ||
+        candidateCols.tugasAvgCol >= 0 ||
+        candidateCols.uhCols.some((c) => c >= 0) ||
+        candidateCols.tCols.some((c) => c >= 0);
+
+      if (colScore >= 2 && (hasIdentityCol || hasScoreCol) && colScore > bestScore) {
+        bestScore = colScore;
+        bestIdx = i;
+        bestCols = candidateCols;
+        bestStartRow = usedNextRow ? i + 2 : i + 1;
+        bestHasIdentity = hasIdentityCol;
+        bestHasScore = hasScoreCol;
+        if (hasIdentityCol && hasScoreCol && colScore >= 4) {
+          break;
+        }
+      }
+    }
+
+    return {
+      headerIdx: bestIdx,
+      colsState: bestCols,
+      startRow: bestStartRow,
+      score: bestScore,
+      hasIdentityCol: bestHasIdentity,
+      hasScoreCol: bestHasScore
+    };
+  };
+
+  const extractBannerClassHint = (cols: string[]): string => {
+    const nonEmpty = cols.map((c) => c.trim()).filter(Boolean);
+    if (nonEmpty.length === 0 || nonEmpty.length > 3) return "";
+    const joined = nonEmpty.join(" ");
+    const match = joined.match(/(?:KELOMPOK\s+ROMBEL\s+KELAS|ROMBEL|KELAS)\s*[:\-]?\s*([A-Z0-9VIIX\-.\s/]{2,12})/i);
+    if (!match) return "";
+    const candidate = match[1].trim();
+    return availableClassesList.find((c) => isClassMatch(c.id, candidate))?.id || "";
+  };
+
+  const findMatchingStudentRecord = (
+    rawNisnKey: string,
+    rawNama: string,
+    hintClass: string
+  ): Siswa | undefined => {
+    if (rawNisnKey) {
+      const nisnMatches = students.filter((s) => normalizeNisnMatch(s.nisn) === rawNisnKey);
+      if (nisnMatches.length === 1) return nisnMatches[0];
+      if (nisnMatches.length > 1) {
+        return (
+          (hintClass ? nisnMatches.find((s) => isClassMatch(s.kelasId, hintClass)) : undefined) ||
+          nisnMatches[0]
+        );
+      }
+    }
+
+    const normName = normalizeNameKey(rawNama);
+    if (normName) {
+      if (hintClass) {
+        const classMatch = students.find(
+          (s) => isClassMatch(s.kelasId, hintClass) && normalizeNameKey(s.nama) === normName
+        );
+        if (classMatch) return classMatch;
+      }
+      const globalMatches = students.filter((s) => normalizeNameKey(s.nama) === normName);
+      if (globalMatches.length === 1) return globalMatches[0];
+      if (globalMatches.length > 1 && !hintClass) return globalMatches[0];
+
+      if (hintClass) {
+        const compactTarget = compactAlphaNumName(rawNama);
+        if (compactTarget.length >= 4) {
+          const compactMatches = students.filter(
+            (s) => isClassMatch(s.kelasId, hintClass) && compactAlphaNumName(s.nama) === compactTarget
+          );
+          if (compactMatches.length === 1) return compactMatches[0];
+        }
+      }
+    }
+    return undefined;
+  };
+
+  const parseParalelSheetList = (
+    sheets: { sheetName: string; matrix: unknown[][] }[],
+    targetKelasOverride?: string
+  ) => {
+    lastUploadSheetsRef.current = sheets;
+    if (sheets.length > 0) lastUploadMatrixRef.current = sheets[0].matrix;
+
+    const effectiveTarget = targetKelasOverride ?? uploadTargetKelas;
+    const parsedMap = new Map<string, NilaiSemesterParalel>();
+    const skippedClasses = new Set<string>();
+    let totalRawRowsDetected = 0;
+
+    sheets.forEach(({ sheetName, matrix }) => {
+      const rows = matrix
+        .map((r) => (Array.isArray(r) ? r.map((c) => cellToCleanString(c)) : []))
+        .filter((r) => r.some((c) => c !== ""));
+
+      if (rows.length === 0) return;
+
+      const sheetMatchedClass =
+        availableClassesList.find((c) => isClassMatch(c.id, sheetName))?.id || "";
+
+      const detected = detectParalelHeaderAt(rows, 0, 25);
+      let headerIdx = detected.headerIdx;
+      let colsState = detected.colsState;
+      let startRow = headerIdx >= 0 ? detected.startRow : 0;
+      let currentSectionClass = "";
+
+      for (let i = 0; i < startRow; i++) {
+        const hint = extractBannerClassHint(rows[i]);
+        if (hint) currentSectionClass = hint;
+      }
+
+      for (let i = startRow; i < rows.length; i++) {
+        const cols = rows[i];
+
+        const bannerHint = extractBannerClassHint(cols);
+        if (bannerHint) {
+          currentSectionClass = bannerHint;
+          continue;
+        }
+
+        // Re-detect mid-sheet section headers (e.g. Master Semua Kelas multi-table sheets)
+        const midCheck = detectParalelHeaderAt(rows, i, 1);
+        if (midCheck.headerIdx === i && midCheck.score >= 3 && midCheck.hasIdentityCol && midCheck.hasScoreCol) {
+          headerIdx = i;
+          colsState = midCheck.colsState;
+          if (midCheck.startRow > i + 1) i++;
+          continue;
+        }
+
+        const joined = cols.join(" ").toLowerCase().trim();
+        if (
+          joined.includes("rekapitulasi penilaian") ||
+          joined.includes("kkm acuan") ||
+          joined.includes("rata-rata") ||
+          joined.includes("nilai tertinggi") ||
+          joined.includes("nilai terendah") ||
+          joined.includes("=== kelompok") ||
+          /^(mengetahui|kepala upt|guru mata pelajaran|nip\.)/i.test(joined) ||
+          joined.includes("kepala upt smpn")
+        ) {
+          continue;
+        }
+
+        let rawNisn = "";
+        let rawNama = "";
+        let rawKelas = "";
+        let rowSem: "1" | "2" = selectedSemester;
+        let rowMapel = selectedMapel;
+        let noColOffset = 0;
+
+        if (headerIdx >= 0) {
+          rawNisn = colsState.nisnCol >= 0 ? cleanUploadedNisn(cols[colsState.nisnCol]) : "";
+          rawNama = colsState.namaCol >= 0 ? (cols[colsState.namaCol] || "").trim() : "";
+          rawKelas = colsState.kelasCol >= 0 ? (cols[colsState.kelasCol] || "").trim() : "";
+          if (colsState.semesterCol >= 0) {
+            const semRaw = (cols[colsState.semesterCol] || "").toLowerCase().trim();
+            if (/\bii\b/.test(semRaw) || semRaw.includes("2") || semRaw.includes("genap")) rowSem = "2";
+            else if (/\bi\b/.test(semRaw) || semRaw.includes("1") || semRaw.includes("ganjil")) rowSem = "1";
+          }
+          if (colsState.mapelCol >= 0 && cols[colsState.mapelCol]) {
+            rowMapel = normalizeMapelName(cols[colsState.mapelCol]);
+          }
+        } else {
+          const firstTrimmed = (cols[0] || "").trim();
+          const looksLikeRowNum = /^\d{1,3}\.?$/.test(firstTrimmed);
+          const col1LooksNisnOrEmpty = !cols[1] || cleanUploadedNisn(cols[1]).length >= 4 || /^\d+$/.test(cols[1].trim());
+          const col2HasLetters = /[a-zA-Z]{2,}/.test(cols[2] || "");
+          const hasNoCol = cols.length >= 6 && looksLikeRowNum && (col1LooksNisnOrEmpty || col2HasLetters);
+          noColOffset = hasNoCol ? 1 : 0;
+          rawNisn = cleanUploadedNisn(cols[noColOffset]);
+          rawNama = (cols[noColOffset + 1] || "").trim();
+          rawKelas = (cols[noColOffset + 2] || "").trim();
+        }
+
+        if (!rawNisn && !rawNama) continue;
+        if (
+          /^(no|nomor|nisn|nis|jumlah|total|rata-rata)$/i.test(rawNama) ||
+          /^(nama|nama siswa|peserta didik|nama lengkap)$/i.test(rawNama) ||
+          /^(nisn|nis|no)$/i.test(rawNisn)
+        ) {
+          continue;
+        }
+
+        totalRawRowsDetected++;
+
+        const rawNisnKey = normalizeNisnMatch(rawNisn);
+        const hintClass =
+          rawKelas ||
+          currentSectionClass ||
+          sheetMatchedClass ||
+          (effectiveTarget && effectiveTarget !== "Semua" ? effectiveTarget : "");
+
+        const matchedStudent = findMatchingStudentRecord(rawNisnKey, rawNama, hintClass);
+
+        const fallbackClass =
+          effectiveTarget && effectiveTarget !== "Semua"
+            ? effectiveTarget
+            : currentSectionClass ||
+              sheetMatchedClass ||
+              (selectedKelasParalel !== "Semua"
+                ? selectedKelasParalel
+                : availableClassesList[0]?.id || classes[0]?.id || "VII-A");
+
+        const rawOrResolvedClass =
+          rawKelas ||
+          currentSectionClass ||
+          sheetMatchedClass ||
+          (effectiveTarget && effectiveTarget !== "Semua" ? effectiveTarget : matchedStudent?.kelasId) ||
+          fallbackClass;
+        const canonicalClass =
+          availableClassesList.find((c) => isClassMatch(c.id, rawOrResolvedClass))?.id || rawOrResolvedClass;
+
+        if (
+          effectiveTarget &&
+          effectiveTarget !== "Semua" &&
+          !isClassMatch(canonicalClass, effectiveTarget)
+        ) {
+          skippedClasses.add(canonicalClass);
+          continue;
+        }
+
+        const finalKelas = canonicalClass;
+        const finalNama = matchedStudent?.nama || rawNama || `Siswa ${rawNisn}`;
+        const synthSlug = `${normalizeClassId(finalKelas)}_${compactAlphaNumName(finalNama)}`;
+        const finalNisn = matchedStudent?.nisn || rawNisn || `UPL_${synthSlug}`;
+        const finalNisnKey = normalizeNisnMatch(finalNisn) || finalNisn;
+        const rawNameKey = normalizeNameKey(rawNama);
+
+        const existingMatch = nilaiParalelList.find(
+          (r) =>
+            ((normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim()) === finalNisnKey ||
+              (rawNameKey !== "" &&
+                normalizeNameKey(r.siswaNama) === rawNameKey &&
+                isClassMatch(r.kelasParalel, finalKelas))) &&
+            (r.semester || "1") === rowSem &&
+            normalizeMapelName(r.mapel) === rowMapel
+        );
+
+        const prevUh = existingMatch ? ensure10Uh(existingMatch.uhList) : Array(10).fill(0);
+        const prevT = existingMatch ? ensure5T(existingMatch.tList, existingMatch.uhList) : Array(5).fill(0);
+        const prevPts = existingMatch?.pts ?? 0;
+        const prevPas = existingMatch?.pas ?? 0;
+
+        let uhList: number[];
+        let tList: number[];
+        let pts: number;
+        let pas: number;
+
+        if (headerIdx >= 0) {
+          const hasExplicitUh = colsState.uhCols.some((c) => c >= 0);
+          const hasExplicitT = colsState.tCols.some((c) => c >= 0);
+
+          if (hasExplicitUh) {
+            uhList = colsState.uhCols.map((cIdx) =>
+              cIdx >= 0 && hasScoreInput(cols[cIdx]) ? clampScoreVal(cols[cIdx], 0) : 0
+            );
+          } else if (colsState.formatifAvgCol >= 0 && hasScoreInput(cols[colsState.formatifAvgCol])) {
+            const avgVal = clampScoreVal(cols[colsState.formatifAvgCol], 0);
+            uhList = [avgVal, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+          } else {
+            uhList = prevUh;
+          }
+
+          if (hasExplicitT) {
+            tList = colsState.tCols.map((cIdx) =>
+              cIdx >= 0 && hasScoreInput(cols[cIdx]) ? clampScoreVal(cols[cIdx], 0) : 0
+            );
+          } else if (colsState.tugasAvgCol >= 0 && hasScoreInput(cols[colsState.tugasAvgCol])) {
+            const avgTugasVal = clampScoreVal(cols[colsState.tugasAvgCol], 0);
+            tList = [avgTugasVal, 0, 0, 0, 0];
+          } else {
+            tList = prevT;
+          }
+
+          pts =
+            colsState.ptsCol >= 0
+              ? hasScoreInput(cols[colsState.ptsCol])
+                ? clampScoreVal(cols[colsState.ptsCol], 0)
+                : 0
+              : prevPts;
+          pas =
+            colsState.pasCol >= 0
+              ? hasScoreInput(cols[colsState.pasCol])
+                ? clampScoreVal(cols[colsState.pasCol], 0)
+                : 0
+              : prevPas;
+        } else {
+          uhList = Array.from({ length: 10 }, (_, idx) =>
+            hasScoreInput(cols[noColOffset + 3 + idx])
+              ? clampScoreVal(cols[noColOffset + 3 + idx], 0)
+              : 0
+          );
+          tList = Array.from({ length: 5 }, (_, idx) =>
+            hasScoreInput(cols[noColOffset + 13 + idx])
+              ? clampScoreVal(cols[noColOffset + 13 + idx], 0)
+              : 0
+          );
+          pts = hasScoreInput(cols[noColOffset + 18]) ? clampScoreVal(cols[noColOffset + 18], 0) : 0;
+          pas = hasScoreInput(cols[noColOffset + 19]) ? clampScoreVal(cols[noColOffset + 19], 0) : 0;
+        }
+
+        const dedupKey = `${finalNisnKey || synthSlug}::${rowSem}::${rowMapel}`;
+        parsedMap.set(dedupKey, {
+          id: existingMatch?.id?.startsWith("nil_upl_")
+            ? existingMatch.id
+            : `nil_upl_${finalNisn}_sem${rowSem}_${finalKelas}`,
+          siswaNisn: finalNisn,
+          siswaNama: finalNama,
+          kelasParalel: finalKelas,
+          semester: rowSem,
+          mapel: rowMapel,
+          uhList,
+          tList,
+          uhDates: existingMatch?.uhDates || [...defaultUhDates],
+          tDates: existingMatch?.tDates || [...defaultTDates],
+          pts,
+          ptsDate: existingMatch?.ptsDate || "2026-10-05",
+          pas,
+          pasDate: existingMatch?.pasDate || "2026-12-15",
+          kkm: existingMatch?.kkm || 75,
+          isDeleted: false
+        });
+      }
+    });
+
+    const parsed = Array.from(parsedMap.values());
     if (parsed.length === 0) {
-      setUploadError(
-        effectiveTarget && effectiveTarget !== "Semua"
-          ? `Tidak ditemukan baris nilai siswa untuk Kelas ${effectiveTarget}. Pilih "Semua Kelas" atau periksa kolom Kelas pada berkas.`
-          : "Tidak ditemukan baris nilai siswa yang valid. Silakan gunakan Template Excel/CSV yang tersedia."
-      );
+      setUploadSkippedInfo(null);
+      if (effectiveTarget && effectiveTarget !== "Semua" && skippedClasses.size > 0) {
+        setUploadError(
+          `Ditemukan ${totalRawRowsDetected} baris nilai untuk kelas ${Array.from(skippedClasses).join(", ")}, tidak sesuai filter Kelas ${effectiveTarget}.`
+        );
+      } else {
+        setUploadError(
+          effectiveTarget && effectiveTarget !== "Semua"
+            ? `Tidak ditemukan baris nilai siswa untuk Kelas ${effectiveTarget}. Pilih "Semua Kelas" atau periksa kolom Kelas pada berkas.`
+            : "Tidak ditemukan baris nilai siswa yang valid. Silakan gunakan Template Excel/CSV yang tersedia."
+        );
+      }
       setUploadParsedList([]);
       return;
     }
 
+    if (effectiveTarget && effectiveTarget !== "Semua" && skippedClasses.size > 0) {
+      setUploadSkippedInfo(
+        `${skippedClasses.size > 1 ? "Kelas" : "Rombel"} lain (${Array.from(skippedClasses).join(", ")}) tidak dimuat karena filter target Kelas ${effectiveTarget}.`
+      );
+    } else {
+      setUploadSkippedInfo(null);
+    }
     setUploadError(null);
     setUploadParsedList(parsed);
   };
 
+  const parseParalelMatrixRows = (matrix: unknown[][], targetKelasOverride?: string) => {
+    parseParalelSheetList([{ sheetName: "", matrix }], targetKelasOverride);
+  };
+
   const parseParalelTextData = (text: string, targetKelasOverride?: string) => {
-    const lines = text.split(/\r?\n/).filter((l) => l.trim() !== "");
-    const matrix = lines.map((line) => {
-      if (line.includes("\t")) return line.split("\t");
-      if (line.includes(";")) return line.split(";");
-      return line.split(",");
-    });
-    parseParalelMatrixRows(matrix, targetKelasOverride);
+    const matrix = parseDelimitedTextToMatrix(text);
+    parseParalelSheetList([{ sheetName: "", matrix }], targetKelasOverride);
   };
 
   const handleUploadParalelFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1540,17 +2041,27 @@ export default function PenilaianSemesterParalel({
     const lowerName = file.name.toLowerCase();
     const reader = new FileReader();
 
-    if (lowerName.endsWith(".xlsx") || lowerName.endsWith(".xls")) {
+    if (
+      lowerName.endsWith(".xlsx") ||
+      lowerName.endsWith(".xls") ||
+      lowerName.endsWith(".xlsm") ||
+      lowerName.endsWith(".xlsb") ||
+      lowerName.endsWith(".ods")
+    ) {
       reader.onload = (ev) => {
         try {
           const data = new Uint8Array(ev.target?.result as ArrayBuffer);
           const wb = XLSX.read(data, { type: "array" });
-          const sheet = wb.Sheets[wb.SheetNames[0]];
-          const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: "" });
-          setUploadRawText(`File Excel: ${file.name} (${matrix.length} baris)`);
-          parseParalelMatrixRows(matrix);
+          const sheets = wb.SheetNames.map((name) => ({
+            sheetName: name,
+            matrix: sheetToMatrixWithMerges(wb.Sheets[name])
+          })).filter((s) => s.matrix.length > 0);
+
+          const totalRows = sheets.reduce((sum, s) => sum + s.matrix.length, 0);
+          setUploadRawText(`File Excel: ${file.name} (${sheets.length} sheet, ${totalRows} baris)`);
+          parseParalelSheetList(sheets);
         } catch {
-          setUploadError("Gagal membaca file Excel. Pastikan format .xlsx atau .xls valid.");
+          setUploadError("Gagal membaca file Excel. Pastikan format .xlsx/.xls/.ods valid dan tidak terproteksi.");
         }
       };
       reader.readAsArrayBuffer(file);
@@ -1680,30 +2191,53 @@ export default function PenilaianSemesterParalel({
   const handleConfirmUploadParalel = () => {
     if (uploadParsedList.length === 0) return;
 
-    const updatedList = [...nilaiParalelList];
+    const mergedMap = new Map<string, NilaiSemesterParalel>();
+    const makeRecKey = (r: NilaiSemesterParalel) => {
+      const idKey = getParalelIdentityKey(r);
+      return `${idKey}::${r.semester || "1"}::${normalizeMapelName(r.mapel)}`;
+    };
+
+    nilaiParalelList.forEach((r) => {
+      mergedMap.set(makeRecKey(r), r);
+    });
+
     uploadParsedList.forEach((imp) => {
-      const impNisnKey = normalizeNisnMatch(imp.siswaNisn) || (imp.siswaNisn || "").trim();
-      const idx = updatedList.findIndex(
-        (r) =>
-          r.id === imp.id ||
-          ((normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim()) === impNisnKey &&
-            r.semester === imp.semester &&
-            r.mapel === imp.mapel)
-      );
-      if (idx >= 0) {
-        updatedList[idx] = { ...updatedList[idx], ...imp, isDeleted: false };
+      const impKey = makeRecKey(imp);
+      let matchedKey = mergedMap.has(impKey) ? impKey : "";
+      if (!matchedKey) {
+        for (const [k, existing] of mergedMap.entries()) {
+          if (
+            existing.id === imp.id ||
+            (normalizeNameKey(existing.siswaNama) === normalizeNameKey(imp.siswaNama) &&
+              isClassMatch(existing.kelasParalel, imp.kelasParalel) &&
+              (existing.semester || "1") === (imp.semester || "1") &&
+              normalizeMapelName(existing.mapel) === normalizeMapelName(imp.mapel))
+          ) {
+            matchedKey = k;
+            break;
+          }
+        }
+      }
+
+      if (matchedKey) {
+        const prevRec = mergedMap.get(matchedKey)!;
+        mergedMap.delete(matchedKey);
+        mergedMap.set(impKey, { ...prevRec, ...imp, isDeleted: false });
       } else {
-        updatedList.push(imp);
+        mergedMap.set(impKey, { ...imp, isDeleted: false });
       }
     });
 
+    const updatedList = Array.from(mergedMap.values());
     onUpdateNilaiParalelList(updatedList);
     const total = uploadParsedList.length;
+    const distinctClasses = new Set(uploadParsedList.map((r) => normalizeClassId(r.kelasParalel)));
     if (uploadTargetKelas && uploadTargetKelas !== "Semua") {
       setSelectedKelasParalel(uploadTargetKelas);
     } else if (
-      selectedKelasParalel !== "Semua" &&
-      !uploadParsedList.some((r) => isClassMatch(r.kelasParalel, selectedKelasParalel))
+      distinctClasses.size > 1 ||
+      (selectedKelasParalel !== "Semua" &&
+        !uploadParsedList.some((r) => isClassMatch(r.kelasParalel, selectedKelasParalel)))
     ) {
       setSelectedKelasParalel("Semua");
     }
@@ -1716,8 +2250,10 @@ export default function PenilaianSemesterParalel({
     setUploadRawText("");
     setUploadParsedList([]);
     setUploadError(null);
+    setUploadSkippedInfo(null);
     lastUploadMatrixRef.current = null;
-    showToast(`Berhasil mengupload & menyimpan ${total} data nilai siswa!`);
+    lastUploadSheetsRef.current = null;
+    showToast(`Berhasil mengupload & menyimpan ${total} data nilai siswa secara permanen!`);
   };
 
   // Open Print PDF Dialog & Modal
@@ -2173,47 +2709,9 @@ export default function PenilaianSemesterParalel({
             </span>
           </div>
 
-          {parallelClassGroups.length === 0 ? (
+          {availableClassesList.length === 0 && (
             <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl text-center text-xs text-amber-900 font-medium">
               Belum ada kelas yang diinput pada menu <strong>Data Administrasi &rarr; Data Kelas</strong>. Silakan tambahkan kelas terlebih dahulu agar muncul di penilaian.
-            </div>
-          ) : (
-            <div className={`grid grid-cols-1 ${parallelClassGroups.length === 1 ? 'md:grid-cols-1' : parallelClassGroups.length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-3'} gap-2.5 sm:gap-3`}>
-              {parallelClassGroups.map((group) => (
-                <div key={group.level} className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-black text-slate-700 uppercase">{group.level}</span>
-                    <span className="text-[9px] text-slate-500 font-bold">
-                      {group.items.reduce((sum, item) => sum + item.studentCount, 0)} murid
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                    {group.items.map((item) => {
-                      const isActive = selectedKelasParalel !== "Semua" && isClassMatch(selectedKelasParalel, item.id);
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => setSelectedKelasParalel(item.id)}
-                          className={`py-1.5 px-2 rounded-lg text-xs font-black text-center transition flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
-                            isActive
-                              ? "bg-slate-900 text-amber-300 shadow-md ring-2 ring-emerald-500"
-                              : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 hover:border-slate-300"
-                          }`}
-                          title={`${item.nama} (${item.studentCount} siswa)`}
-                        >
-                          <span className="leading-tight">{item.id}</span>
-                          <span className={`text-[8.5px] font-semibold px-1 rounded-full ${
-                            isActive ? "bg-amber-400/20 text-amber-300" : "bg-slate-100 text-slate-500"
-                          }`}>
-                            {item.studentCount} murid
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
             </div>
           )}
         </div>
@@ -2264,8 +2762,10 @@ export default function PenilaianSemesterParalel({
                 type="button"
                 onClick={() => {
                   setUploadError(null);
+                  setUploadSkippedInfo(null);
                   setUploadTargetKelas(selectedKelasParalel);
                   lastUploadMatrixRef.current = null;
+                  lastUploadSheetsRef.current = null;
                   setIsUploadNilaiModalOpen(true);
                 }}
                 className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold rounded-lg transition flex items-center justify-center gap-1.5 shadow-xs cursor-pointer w-full sm:w-auto whitespace-nowrap"
@@ -2471,13 +2971,13 @@ export default function PenilaianSemesterParalel({
                     </div>
 
                     {/* Key Scores Summary Grid */}
-                    <div className="grid grid-cols-4 gap-1.5 text-center bg-slate-50 p-2 rounded-xl border border-slate-200/70">
+                    <div className="grid grid-cols-4 gap-2 text-center bg-slate-50 p-2.5 rounded-xl border border-slate-200/70">
                       <div>
-                        <span className="block text-[9px] font-bold text-slate-500">Formatif</span>
-                        <span className={`text-xs font-black ${getScoreTextStyle(rerataFormatif, kkmVal)}`}>{rerataFormatif}</span>
+                        <span className="block text-[10px] font-bold text-slate-500">Formatif</span>
+                        <span className={`text-sm font-black tabular-nums ${getScoreTextStyle(rerataFormatif, kkmVal)}`}>{rerataFormatif}</span>
                       </div>
                       <div>
-                        <span className="block text-[9px] font-bold text-slate-500">PTS</span>
+                        <span className="block text-[10px] font-bold text-slate-500">PTS</span>
                         {isQuickEditMode ? (
                           <input
                             type="number"
@@ -2486,14 +2986,14 @@ export default function PenilaianSemesterParalel({
                             value={rec.pts}
                             onFocus={(e) => e.target.select()}
                             onChange={(e) => handleInlineScoreChange(rec, "pts", 0, e.target.value === "" ? 0 : Number(e.target.value))}
-                            className="w-12 p-0.5 text-center text-xs font-extrabold rounded border border-amber-300 bg-white mt-0.5"
+                            className="score-input w-16 h-8 px-1.5 text-center text-sm font-extrabold rounded-md border border-amber-300 bg-white mt-0.5 text-slate-900"
                           />
                         ) : (
-                          <span className={`text-xs font-black ${getScoreTextStyle(rec.pts, kkmVal)}`}>{rec.pts}</span>
+                          <span className={`text-sm font-black tabular-nums ${getScoreTextStyle(rec.pts, kkmVal)}`}>{rec.pts}</span>
                         )}
                       </div>
                       <div>
-                        <span className="block text-[9px] font-bold text-slate-500">PAS</span>
+                        <span className="block text-[10px] font-bold text-slate-500">PAS</span>
                         {isQuickEditMode ? (
                           <input
                             type="number"
@@ -2502,15 +3002,15 @@ export default function PenilaianSemesterParalel({
                             value={rec.pas}
                             onFocus={(e) => e.target.select()}
                             onChange={(e) => handleInlineScoreChange(rec, "pas", 0, e.target.value === "" ? 0 : Number(e.target.value))}
-                            className="w-12 p-0.5 text-center text-xs font-extrabold rounded border border-amber-300 bg-white mt-0.5"
+                            className="score-input w-16 h-8 px-1.5 text-center text-sm font-extrabold rounded-md border border-amber-300 bg-white mt-0.5 text-slate-900"
                           />
                         ) : (
-                          <span className={`text-xs font-black ${getScoreTextStyle(rec.pas, kkmVal)}`}>{rec.pas}</span>
+                          <span className={`text-sm font-black tabular-nums ${getScoreTextStyle(rec.pas, kkmVal)}`}>{rec.pas}</span>
                         )}
                       </div>
-                      <div className="bg-white rounded-lg py-0.5 border border-slate-200">
-                        <span className="block text-[9px] font-bold text-slate-500">Akhir</span>
-                        <span className={`text-xs font-black ${getScoreTextStyle(nilaiAkhir, kkmVal)}`}>{nilaiAkhir}</span>
+                      <div className="bg-white rounded-lg py-1 border border-slate-200">
+                        <span className="block text-[10px] font-bold text-slate-500">Akhir</span>
+                        <span className={`text-sm font-black tabular-nums ${getScoreTextStyle(nilaiAkhir, kkmVal)}`}>{nilaiAkhir}</span>
                       </div>
                     </div>
 
@@ -2523,8 +3023,8 @@ export default function PenilaianSemesterParalel({
                           </span>
                           <div className="grid grid-cols-5 gap-1.5">
                             {safeUhList.map((sc, sIdx) => (
-                              <div key={`muh-${sIdx}`} className="bg-emerald-50/60 border border-emerald-200/70 rounded-lg p-1 text-center">
-                                <span className="block text-[9px] font-bold text-emerald-900">UH{sIdx + 1}</span>
+                              <div key={`muh-${sIdx}`} className="bg-emerald-50/60 border border-emerald-200/70 rounded-lg p-1.5 text-center">
+                                <span className="block text-[10px] font-bold text-emerald-900">UH{sIdx + 1}</span>
                                 {isQuickEditMode ? (
                                   <input
                                     type="number"
@@ -2535,10 +3035,10 @@ export default function PenilaianSemesterParalel({
                                     onChange={(e) =>
                                       handleInlineScoreChange(rec, "uh", sIdx, e.target.value === "" ? 0 : Number(e.target.value))
                                     }
-                                    className="w-full text-center text-xs font-extrabold bg-white border border-emerald-300 rounded mt-0.5 py-0.5"
+                                    className="score-input w-full h-8 px-1 text-center text-[13px] font-extrabold bg-white border border-emerald-300 rounded-md mt-1 text-slate-900"
                                   />
                                 ) : (
-                                  <span className={`text-xs font-extrabold ${getScoreTextStyle(sc, kkmVal)}`}>{sc}</span>
+                                  <span className={`text-sm font-extrabold tabular-nums ${getScoreTextStyle(sc, kkmVal)}`}>{sc}</span>
                                 )}
                               </div>
                             ))}
@@ -2550,8 +3050,8 @@ export default function PenilaianSemesterParalel({
                           </span>
                           <div className="grid grid-cols-5 gap-1.5">
                             {safeTList.map((sc, tIdx) => (
-                              <div key={`mt-${tIdx}`} className="bg-sky-50/70 border border-sky-200/70 rounded-lg p-1 text-center">
-                                <span className="block text-[9px] font-bold text-sky-900">T{tIdx + 1}</span>
+                              <div key={`mt-${tIdx}`} className="bg-sky-50/70 border border-sky-200/70 rounded-lg p-1.5 text-center">
+                                <span className="block text-[10px] font-bold text-sky-900">T{tIdx + 1}</span>
                                 {isQuickEditMode ? (
                                   <input
                                     type="number"
@@ -2562,10 +3062,10 @@ export default function PenilaianSemesterParalel({
                                     onChange={(e) =>
                                       handleInlineScoreChange(rec, "t", tIdx, e.target.value === "" ? 0 : Number(e.target.value))
                                     }
-                                    className="w-full text-center text-xs font-extrabold bg-white border border-sky-300 rounded mt-0.5 py-0.5"
+                                    className="score-input w-full h-8 px-1 text-center text-[13px] font-extrabold bg-white border border-sky-300 rounded-md mt-1 text-slate-900"
                                   />
                                 ) : (
-                                  <span className={`text-xs font-extrabold ${getScoreTextStyle(sc, kkmVal)}`}>{sc}</span>
+                                  <span className={`text-sm font-extrabold tabular-nums ${getScoreTextStyle(sc, kkmVal)}`}>{sc}</span>
                                 )}
                               </div>
                             ))}
@@ -2653,7 +3153,7 @@ export default function PenilaianSemesterParalel({
                 >
                   Tugas (T 1 s/d 5)
                 </th>
-                <th className="p-1.5 border-r border-slate-200 text-center w-14 bg-emerald-100/90 text-emerald-950 font-black" rowSpan={2}>
+                <th className="p-2 border-r border-slate-200 text-center min-w-[68px] bg-emerald-100/90 text-emerald-950 font-black" rowSpan={2}>
                   Rerata Formatif
                 </th>
                 <th
@@ -2662,7 +3162,7 @@ export default function PenilaianSemesterParalel({
                 >
                   Penilaian Sumatif
                 </th>
-                <th className="p-2.5 border-r border-slate-200 text-center w-20" rowSpan={2}>
+                <th className="p-2.5 border-r border-slate-200 text-center min-w-[68px]" rowSpan={2}>
                   Rerata Akhir
                 </th>
                 <th className="p-2.5 border-r border-slate-200 text-center w-24" rowSpan={2}>
@@ -2674,7 +3174,7 @@ export default function PenilaianSemesterParalel({
               </tr>
 
               {/* Header Row 2 with Execution Dates */}
-              <tr className="bg-slate-50 text-slate-600 font-extrabold border-b border-slate-200 text-[9px] text-center">
+              <tr className="bg-slate-50 text-slate-600 font-extrabold border-b border-slate-200 text-[10px] text-center">
                 {/* UH 1 to 10 */}
                 {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num, idx) => {
                   const dateVal = activeRecords[0]?.uhDates?.[idx];
@@ -2682,18 +3182,18 @@ export default function PenilaianSemesterParalel({
                     <th
                       key={`uh-${num}`}
                       onClick={() => handleOpenBatchDateModal(idx, "uh")}
-                      className="p-1 border-r border-slate-200 w-9 sm:w-10 min-w-[36px] bg-emerald-50/50 hover:bg-emerald-100/80 cursor-pointer transition group"
+                      className="p-1.5 border-r border-slate-200 w-14 min-w-[54px] bg-emerald-50/50 hover:bg-emerald-100/80 cursor-pointer transition group"
                       title={dateVal ? `UH ${num}: Tanggal ${dateVal} (Klik untuk atur/edit tanggal)` : `UH ${num} (Klik untuk atur tanggal)`}
                     >
-                      <div className="font-extrabold text-[9px] text-emerald-950 group-hover:text-emerald-700 flex items-center justify-center gap-0.5">
+                      <div className="font-extrabold text-[10px] text-emerald-950 group-hover:text-emerald-700 flex items-center justify-center gap-0.5">
                         UH{num}
                       </div>
                       {dateVal ? (
-                        <div className="text-[7.5px] text-emerald-800 font-semibold leading-none mt-0.5 group-hover:underline">
+                        <div className="text-[8px] text-emerald-800 font-semibold leading-none mt-0.5 group-hover:underline">
                           {formatDateShort(dateVal)}
                         </div>
                       ) : (
-                        <div className="text-[7px] text-slate-400 leading-none mt-0.5 group-hover:text-emerald-700">+tgl</div>
+                        <div className="text-[7.5px] text-slate-400 leading-none mt-0.5 group-hover:text-emerald-700">+tgl</div>
                       )}
                     </th>
                   );
@@ -2705,18 +3205,18 @@ export default function PenilaianSemesterParalel({
                     <th
                       key={`t-${num}`}
                       onClick={() => handleOpenBatchDateModal(idx, "tugas")}
-                      className="p-1 border-r border-slate-200 w-9 sm:w-10 min-w-[36px] bg-sky-50/70 hover:bg-sky-100/80 cursor-pointer transition group"
+                      className="p-1.5 border-r border-slate-200 w-14 min-w-[54px] bg-sky-50/70 hover:bg-sky-100/80 cursor-pointer transition group"
                       title={dateVal ? `Tugas ${num}: Tanggal ${dateVal} (Klik untuk atur/edit tanggal)` : `Tugas ${num} (Klik untuk atur tanggal)`}
                     >
-                      <div className="font-extrabold text-[9px] text-sky-950 group-hover:text-sky-700 flex items-center justify-center gap-0.5">
+                      <div className="font-extrabold text-[10px] text-sky-950 group-hover:text-sky-700 flex items-center justify-center gap-0.5">
                         T{num}
                       </div>
                       {dateVal ? (
-                        <div className="text-[7.5px] text-sky-800 font-semibold leading-none mt-0.5 group-hover:underline">
+                        <div className="text-[8px] text-sky-800 font-semibold leading-none mt-0.5 group-hover:underline">
                           {formatDateShort(dateVal)}
                         </div>
                       ) : (
-                        <div className="text-[7px] text-slate-400 leading-none mt-0.5 group-hover:text-sky-700">+tgl</div>
+                        <div className="text-[7.5px] text-slate-400 leading-none mt-0.5 group-hover:text-sky-700">+tgl</div>
                       )}
                     </th>
                   );
@@ -2726,16 +3226,16 @@ export default function PenilaianSemesterParalel({
                     handleOpenBatchDateModal();
                     setFilterUhTab("ujian");
                   }}
-                  className="p-1 border-r border-slate-200 w-11 bg-amber-50/80 hover:bg-amber-100 cursor-pointer transition text-amber-950 font-bold group"
+                  className="p-1.5 border-r border-slate-200 w-16 min-w-[60px] bg-amber-50/80 hover:bg-amber-100 cursor-pointer transition text-amber-950 font-bold group"
                   title={activeRecords[0]?.ptsDate ? `PTS: Tanggal ${activeRecords[0].ptsDate} (Klik untuk atur/edit)` : "PTS (Klik untuk atur tanggal)"}
                 >
-                  <div className="font-extrabold text-[9px] group-hover:text-amber-700">PTS</div>
+                  <div className="font-extrabold text-[10px] group-hover:text-amber-700">PTS</div>
                   {activeRecords[0]?.ptsDate ? (
-                    <div className="text-[7.5px] text-amber-800 font-semibold leading-none mt-0.5 group-hover:underline">
+                    <div className="text-[8px] text-amber-800 font-semibold leading-none mt-0.5 group-hover:underline">
                       {formatDateShort(activeRecords[0].ptsDate)}
                     </div>
                   ) : (
-                    <div className="text-[7px] text-slate-400 leading-none mt-0.5 group-hover:text-amber-700">+tgl</div>
+                    <div className="text-[7.5px] text-slate-400 leading-none mt-0.5 group-hover:text-amber-700">+tgl</div>
                   )}
                 </th>
                 <th
@@ -2743,16 +3243,16 @@ export default function PenilaianSemesterParalel({
                     handleOpenBatchDateModal();
                     setFilterUhTab("ujian");
                   }}
-                  className="p-1 border-r border-slate-200 w-11 bg-amber-50/80 hover:bg-amber-100 cursor-pointer transition text-amber-950 font-bold group"
+                  className="p-1.5 border-r border-slate-200 w-16 min-w-[60px] bg-amber-50/80 hover:bg-amber-100 cursor-pointer transition text-amber-950 font-bold group"
                   title={activeRecords[0]?.pasDate ? `PAS: Tanggal ${activeRecords[0].pasDate} (Klik untuk atur/edit)` : "PAS (Klik untuk atur tanggal)"}
                 >
-                  <div className="font-extrabold text-[9px] group-hover:text-amber-700">PAS</div>
+                  <div className="font-extrabold text-[10px] group-hover:text-amber-700">PAS</div>
                   {activeRecords[0]?.pasDate ? (
-                    <div className="text-[7.5px] text-amber-800 font-semibold leading-none mt-0.5 group-hover:underline">
+                    <div className="text-[8px] text-amber-800 font-semibold leading-none mt-0.5 group-hover:underline">
                       {formatDateShort(activeRecords[0].pasDate)}
                     </div>
                   ) : (
-                    <div className="text-[7px] text-slate-400 leading-none mt-0.5 group-hover:text-amber-700">+tgl</div>
+                    <div className="text-[7.5px] text-slate-400 leading-none mt-0.5 group-hover:text-amber-700">+tgl</div>
                   )}
                 </th>
               </tr>
@@ -2808,7 +3308,7 @@ export default function PenilaianSemesterParalel({
                         const dVal = rec.uhDates?.[scoreIdx];
                         if (isQuickEditMode) {
                           return (
-                            <td key={`uh-${scoreIdx}`} className="p-0.5 border-r border-slate-200 text-center">
+                            <td key={`uh-${scoreIdx}`} className="p-1 border-r border-slate-200 text-center">
                               <input
                                 type="number"
                                 min="0"
@@ -2823,10 +3323,10 @@ export default function PenilaianSemesterParalel({
                                     e.target.value === "" ? 0 : Number(e.target.value)
                                   )
                                 }
-                                className={`w-9 sm:w-10 p-1 text-center font-extrabold text-xs rounded border focus:outline-none focus:ring-1 focus:ring-emerald-500 ${
+                                className={`score-input w-12 sm:w-[52px] h-8 px-1.5 text-center font-extrabold text-[13px] leading-none rounded-md border focus:outline-none focus:ring-2 focus:ring-emerald-500 ${
                                   score < kkmVal
                                     ? "bg-red-50 text-red-600 border-red-300"
-                                    : "bg-emerald-50/40 text-slate-900 border-slate-200"
+                                    : "bg-emerald-50/40 text-slate-900 border-slate-300"
                                 }`}
                                 title={`UH ${scoreIdx + 1}: ${score} ${dVal ? `(Tgl: ${formatDateShort(dVal)})` : ""}`}
                               />
@@ -2836,7 +3336,7 @@ export default function PenilaianSemesterParalel({
                         return (
                           <td
                             key={`uh-${scoreIdx}`}
-                            className="p-1 border-r border-slate-200 text-center text-[10px]"
+                            className="p-1.5 border-r border-slate-200 text-center text-[13px] tabular-nums"
                             title={`UH ${scoreIdx + 1}: ${score} ${dVal ? `| Tanggal: ${formatDateFullIndo(dVal)}` : ""}`}
                           >
                             <span className={getScoreTextStyle(score, kkmVal)}>
@@ -2851,7 +3351,7 @@ export default function PenilaianSemesterParalel({
                         const dVal = rec.tDates?.[tIdx];
                         if (isQuickEditMode) {
                           return (
-                            <td key={`t-${tIdx}`} className="p-0.5 border-r border-slate-200 text-center bg-sky-50/20">
+                            <td key={`t-${tIdx}`} className="p-1 border-r border-slate-200 text-center bg-sky-50/20">
                               <input
                                 type="number"
                                 min="0"
@@ -2866,10 +3366,10 @@ export default function PenilaianSemesterParalel({
                                     e.target.value === "" ? 0 : Number(e.target.value)
                                   )
                                 }
-                                className={`w-9 sm:w-10 p-1 text-center font-extrabold text-xs rounded border focus:outline-none focus:ring-1 focus:ring-sky-500 ${
+                                className={`score-input w-12 sm:w-[52px] h-8 px-1.5 text-center font-extrabold text-[13px] leading-none rounded-md border focus:outline-none focus:ring-2 focus:ring-sky-500 ${
                                   score < kkmVal
                                     ? "bg-red-50 text-red-600 border-red-300"
-                                    : "bg-sky-50/50 text-slate-900 border-slate-200"
+                                    : "bg-sky-50/50 text-slate-900 border-slate-300"
                                 }`}
                                 title={`Tugas ${tIdx + 1}: ${score} ${dVal ? `(Tgl: ${formatDateShort(dVal)})` : ""}`}
                               />
@@ -2879,7 +3379,7 @@ export default function PenilaianSemesterParalel({
                         return (
                           <td
                             key={`t-${tIdx}`}
-                            className="p-1 border-r border-slate-200 text-center text-[10px] bg-sky-50/20"
+                            className="p-1.5 border-r border-slate-200 text-center text-[13px] tabular-nums bg-sky-50/20"
                             title={`Tugas ${tIdx + 1}: ${score} ${dVal ? `| Tanggal: ${formatDateFullIndo(dVal)}` : ""}`}
                           >
                             <span className={getScoreTextStyle(score, kkmVal)}>
@@ -2890,7 +3390,7 @@ export default function PenilaianSemesterParalel({
                       })}
 
                       {/* Rerata Formatif (UH 1-10 & T 1-5) */}
-                      <td className="p-2 border-r border-slate-200 text-center bg-emerald-50/50">
+                      <td className="p-2 border-r border-slate-200 text-center bg-emerald-50/50 text-[13px] tabular-nums">
                         <span className={getScoreTextStyle(rerataFormatif, kkmVal)}>
                           {rerataFormatif}
                         </span>
@@ -2898,7 +3398,7 @@ export default function PenilaianSemesterParalel({
 
                       {/* PTS */}
                       <td
-                        className="p-0.5 border-r border-slate-200 text-center bg-amber-50/30"
+                        className="p-1 border-r border-slate-200 text-center bg-amber-50/30 text-[13px] tabular-nums"
                         title={`PTS: ${rec.pts} ${rec.ptsDate ? `| Tanggal: ${formatDateFullIndo(rec.ptsDate)}` : ""}`}
                       >
                         {isQuickEditMode ? (
@@ -2916,7 +3416,7 @@ export default function PenilaianSemesterParalel({
                                 e.target.value === "" ? 0 : Number(e.target.value)
                               )
                             }
-                            className={`w-11 p-1 text-center font-extrabold text-xs rounded border focus:outline-none focus:ring-2 focus:ring-amber-500 ${
+                            className={`score-input w-14 h-8 px-1.5 text-center font-extrabold text-[13px] leading-none rounded-md border focus:outline-none focus:ring-2 focus:ring-amber-500 ${
                               rec.pts < kkmVal
                                 ? "bg-red-50 text-red-600 border-red-300"
                                 : "bg-white text-amber-900 border-amber-300"
@@ -2931,7 +3431,7 @@ export default function PenilaianSemesterParalel({
 
                       {/* PAS */}
                       <td
-                        className="p-0.5 border-r border-slate-200 text-center bg-amber-50/30"
+                        className="p-1 border-r border-slate-200 text-center bg-amber-50/30 text-[13px] tabular-nums"
                         title={`PAS: ${rec.pas} ${rec.pasDate ? `| Tanggal: ${formatDateFullIndo(rec.pasDate)}` : ""}`}
                       >
                         {isQuickEditMode ? (
@@ -2949,7 +3449,7 @@ export default function PenilaianSemesterParalel({
                                 e.target.value === "" ? 0 : Number(e.target.value)
                               )
                             }
-                            className={`w-11 p-1 text-center font-extrabold text-xs rounded border focus:outline-none focus:ring-2 focus:ring-amber-500 ${
+                            className={`score-input w-14 h-8 px-1.5 text-center font-extrabold text-[13px] leading-none rounded-md border focus:outline-none focus:ring-2 focus:ring-amber-500 ${
                               rec.pas < kkmVal
                                 ? "bg-red-50 text-red-600 border-red-300"
                                 : "bg-white text-amber-900 border-amber-300"
@@ -2963,8 +3463,8 @@ export default function PenilaianSemesterParalel({
                       </td>
 
                       {/* Rerata Akhir */}
-                      <td className="p-2 border-r border-slate-200 text-center font-black bg-slate-100/60">
-                        <span className={`text-xs ${getScoreTextStyle(nilaiAkhir, kkmVal)}`}>
+                      <td className="p-2 border-r border-slate-200 text-center font-black bg-slate-100/60 tabular-nums">
+                        <span className={`text-sm ${getScoreTextStyle(nilaiAkhir, kkmVal)}`}>
                           {nilaiAkhir}
                         </span>
                       </td>
@@ -3163,7 +3663,7 @@ export default function PenilaianSemesterParalel({
                           onFocus={(e) => e.target.select()}
                           onChange={(e) => handleUhChange(i, e.target.value === "" ? 0 : Number(e.target.value))}
                           placeholder="Nilai"
-                          className={`w-full p-1 rounded-md border text-center font-bold text-xs ${
+                          className={`score-input w-full h-9 px-2 rounded-md border text-center font-extrabold text-sm ${
                             score < formData.kkm
                               ? "bg-red-50 text-red-600 border-red-300"
                               : "bg-white text-slate-900 border-slate-300"
@@ -3236,7 +3736,7 @@ export default function PenilaianSemesterParalel({
                           onFocus={(e) => e.target.select()}
                           onChange={(e) => handleTChange(i, e.target.value === "" ? 0 : Number(e.target.value))}
                           placeholder="Nilai"
-                          className={`w-full p-1 rounded-md border text-center font-bold text-xs ${
+                          className={`score-input w-full h-9 px-2 rounded-md border text-center font-extrabold text-sm ${
                             score < formData.kkm
                               ? "bg-red-50 text-red-600 border-red-300"
                               : "bg-white text-slate-900 border-slate-300"
@@ -3274,7 +3774,7 @@ export default function PenilaianSemesterParalel({
                       })
                     }
                     placeholder="Nilai PTS"
-                    className="w-full p-1.5 rounded-lg border border-amber-300 font-extrabold text-amber-900 bg-white text-xs"
+                    className="score-input w-full h-9 px-2 rounded-lg border border-amber-300 text-center font-extrabold text-amber-900 bg-white text-sm"
                   />
                   <input
                     type="date"
@@ -3302,7 +3802,7 @@ export default function PenilaianSemesterParalel({
                       })
                     }
                     placeholder="Nilai PAS"
-                    className="w-full p-1.5 rounded-lg border border-amber-300 font-extrabold text-amber-900 bg-white text-xs"
+                    className="score-input w-full h-9 px-2 rounded-lg border border-amber-300 text-center font-extrabold text-amber-900 bg-white text-sm"
                   />
                   <input
                     type="date"
@@ -3320,7 +3820,7 @@ export default function PenilaianSemesterParalel({
                     max="100"
                     value={formData.kkm}
                     onChange={(e) => setFormData({ ...formData, kkm: Number(e.target.value) })}
-                    className="w-full p-2 rounded-lg border border-slate-300 font-extrabold text-slate-900 bg-white text-xs"
+                    className="score-input w-full h-9 px-2 rounded-lg border border-slate-300 text-center font-extrabold text-slate-900 bg-white text-sm"
                   />
                   <p className="text-[9px] text-slate-500 italic">Nilai di bawah KKM ditandai warna merah.</p>
                 </div>
@@ -3934,7 +4434,7 @@ export default function PenilaianSemesterParalel({
                     max="100"
                     value={batchScoreVal}
                     onChange={(e) => setBatchScoreVal(Number(e.target.value))}
-                    className="w-full p-3 rounded-xl border border-indigo-300 font-black text-lg text-indigo-950 bg-indigo-50/50 text-center focus:bg-white"
+                    className="score-input w-full p-3 rounded-xl border border-indigo-300 font-black text-lg text-indigo-950 bg-indigo-50/50 text-center focus:bg-white"
                   />
                   <div className="grid grid-cols-3 gap-1">
                     {[75, 80, 85, 88, 90, 95].map((val) => (
@@ -4410,7 +4910,9 @@ export default function PenilaianSemesterParalel({
                   setUploadRawText("");
                   setUploadParsedList([]);
                   setUploadError(null);
+                  setUploadSkippedInfo(null);
                   lastUploadMatrixRef.current = null;
+                  lastUploadSheetsRef.current = null;
                 }}
                 className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 transition shrink-0"
               >
@@ -4437,7 +4939,9 @@ export default function PenilaianSemesterParalel({
                   onChange={(e) => {
                     const nextKelas = e.target.value;
                     setUploadTargetKelas(nextKelas);
-                    if (lastUploadMatrixRef.current) {
+                    if (lastUploadSheetsRef.current) {
+                      parseParalelSheetList(lastUploadSheetsRef.current, nextKelas);
+                    } else if (lastUploadMatrixRef.current) {
                       parseParalelMatrixRows(lastUploadMatrixRef.current, nextKelas);
                     } else if (uploadRawText.trim() && !uploadRawText.startsWith("File Excel:")) {
                       parseParalelTextData(uploadRawText, nextKelas);
@@ -4518,15 +5022,15 @@ export default function PenilaianSemesterParalel({
                   </div>
                   <div>
                     <span className="block font-bold text-slate-800 text-sm">
-                      Pilih berkas nilai (.xlsx, .xls, .csv, atau .txt)
+                      Pilih berkas nilai (.xlsx, .xls, .ods, .csv, atau .txt)
                     </span>
                     <span className="text-[11px] text-slate-400">
-                      Mendukung file hasil Unduh Excel, Template XLS/CSV, atau file Excel buatan sendiri
+                      Mendukung file hasil Unduh Excel, Template XLS/CSV, atau file Excel multi-sheet
                     </span>
                   </div>
                   <input
                     type="file"
-                    accept=".xlsx,.xls,.csv,.txt"
+                    accept=".xlsx,.xls,.xlsm,.xlsb,.ods,.csv,.txt"
                     onChange={handleUploadParalelFile}
                     className="block w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-blue-600 file:text-white hover:file:bg-blue-700 file:cursor-pointer cursor-pointer"
                   />
@@ -4540,6 +5044,8 @@ export default function PenilaianSemesterParalel({
                     rows={5}
                     value={uploadRawText}
                     onChange={(e) => {
+                      lastUploadSheetsRef.current = null;
+                      lastUploadMatrixRef.current = null;
                       setUploadRawText(e.target.value);
                       parseParalelTextData(e.target.value);
                     }}
@@ -4550,9 +5056,56 @@ export default function PenilaianSemesterParalel({
               )}
 
               {uploadError && (
-                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl flex items-center gap-2 font-medium">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{uploadError}</span>
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 font-medium">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{uploadError}</span>
+                  </div>
+                  {uploadTargetKelas !== "Semua" && (lastUploadSheetsRef.current || lastUploadMatrixRef.current || uploadRawText.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUploadTargetKelas("Semua");
+                        if (lastUploadSheetsRef.current) {
+                          parseParalelSheetList(lastUploadSheetsRef.current, "Semua");
+                        } else if (lastUploadMatrixRef.current) {
+                          parseParalelMatrixRows(lastUploadMatrixRef.current, "Semua");
+                        } else if (uploadRawText.trim()) {
+                          parseParalelTextData(uploadRawText, "Semua");
+                        }
+                      }}
+                      className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold rounded-lg shrink-0 cursor-pointer"
+                    >
+                      Muat Semua Kelas dari Berkas
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {uploadSkippedInfo && !uploadError && (
+                <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 font-medium">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+                    <span>{uploadSkippedInfo}</span>
+                  </div>
+                  {(lastUploadSheetsRef.current || lastUploadMatrixRef.current || uploadRawText.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUploadTargetKelas("Semua");
+                        if (lastUploadSheetsRef.current) {
+                          parseParalelSheetList(lastUploadSheetsRef.current, "Semua");
+                        } else if (lastUploadMatrixRef.current) {
+                          parseParalelMatrixRows(lastUploadMatrixRef.current, "Semua");
+                        } else if (uploadRawText.trim()) {
+                          parseParalelTextData(uploadRawText, "Semua");
+                        }
+                      }}
+                      className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold rounded-lg shrink-0 cursor-pointer"
+                    >
+                      Muat Semua Kelas dari Berkas
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -4570,10 +5123,10 @@ export default function PenilaianSemesterParalel({
                           <th className="p-2">NISN</th>
                           <th className="p-2">Nama Siswa</th>
                           <th className="p-2">Kelas</th>
-                          <th className="p-2 text-center">Rerata Formatif</th>
-                          <th className="p-2 text-center">PTS</th>
-                          <th className="p-2 text-center">PAS</th>
-                          <th className="p-2 text-center">Nilai Akhir</th>
+                          <th className="p-2 text-center min-w-[68px]">Rerata Formatif</th>
+                          <th className="p-2 text-center min-w-[56px]">PTS</th>
+                          <th className="p-2 text-center min-w-[56px]">PAS</th>
+                          <th className="p-2 text-center min-w-[68px]">Nilai Akhir</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -4590,10 +5143,10 @@ export default function PenilaianSemesterParalel({
                                   {rec.kelasParalel}
                                 </span>
                               </td>
-                              <td className="p-2 text-center font-semibold">{rerataF}</td>
-                              <td className="p-2 text-center font-semibold">{rec.pts}</td>
-                              <td className="p-2 text-center font-semibold">{rec.pas}</td>
-                              <td className={`p-2 text-center font-black ${na >= 75 ? "text-emerald-700" : "text-red-600"}`}>
+                              <td className="p-2 text-center text-xs font-extrabold text-slate-900 tabular-nums">{rerataF}</td>
+                              <td className="p-2 text-center text-xs font-extrabold text-slate-900 tabular-nums">{rec.pts}</td>
+                              <td className="p-2 text-center text-xs font-extrabold text-slate-900 tabular-nums">{rec.pas}</td>
+                              <td className={`p-2 text-center text-xs font-black tabular-nums ${na >= 75 ? "text-emerald-700" : "text-red-600"}`}>
                                 {na}
                               </td>
                             </tr>
@@ -4620,6 +5173,9 @@ export default function PenilaianSemesterParalel({
                     setUploadRawText("");
                     setUploadParsedList([]);
                     setUploadError(null);
+                    setUploadSkippedInfo(null);
+                    lastUploadMatrixRef.current = null;
+                    lastUploadSheetsRef.current = null;
                   }}
                   className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl transition text-xs"
                 >

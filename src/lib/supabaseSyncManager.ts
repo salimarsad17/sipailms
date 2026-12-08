@@ -640,7 +640,9 @@ export interface SupabaseFullDatasets {
   kelas?: Kelas[];
   students?: Siswa[];
   rekapNilai?: RekapNilaiTotal[];
+  rekapUpdatedAt?: number;
   nilaiParalelList?: NilaiSemesterParalel[];
+  paralelUpdatedAt?: number;
   jurnals?: JurnalMengajar[];
   tasks?: TugasLms[];
   submissions?: PengumpulanTugas[];
@@ -663,15 +665,24 @@ export async function fetchFullDatasetsFromSupabase(): Promise<SupabaseFullDatas
     let foundAny = false;
 
     // 1. Fetch app_store first (stores rich JSON snapshots)
-    const { data: storeRows } = await supabase.from("app_store").select("key, value");
+    const { data: storeRows } = await supabase.from("app_store").select("key, value, updated_at");
     if (storeRows && storeRows.length > 0) {
       storeRows.forEach((r) => {
+        const ts = r.updated_at ? Date.parse(r.updated_at) : 0;
         if (r.key === "sekolah" && r.value) { result.sekolah = r.value; foundAny = true; }
         if (r.key === "guru" && r.value) { result.guru = r.value; foundAny = true; }
         if (r.key === "kelas" && Array.isArray(r.value)) { result.kelas = r.value; foundAny = true; }
         if (r.key === "siswa" && Array.isArray(r.value)) { result.students = r.value; foundAny = true; }
-        if (r.key === "rekap_nilai" && Array.isArray(r.value)) { result.rekapNilai = r.value; foundAny = true; }
-        if (r.key === "nilai_paralel" && Array.isArray(r.value)) { result.nilaiParalelList = r.value; foundAny = true; }
+        if (r.key === "rekap_nilai" && Array.isArray(r.value)) {
+          result.rekapNilai = r.value;
+          if (!isNaN(ts) && ts > 0) result.rekapUpdatedAt = ts;
+          foundAny = true;
+        }
+        if (r.key === "nilai_paralel" && Array.isArray(r.value)) {
+          result.nilaiParalelList = r.value;
+          if (!isNaN(ts) && ts > 0) result.paralelUpdatedAt = ts;
+          foundAny = true;
+        }
         if (r.key === "jurnal" && Array.isArray(r.value)) { result.jurnals = r.value; foundAny = true; }
         if (r.key === "tugas" && Array.isArray(r.value)) { result.tasks = r.value; foundAny = true; }
         if (r.key === "pengumpulan" && Array.isArray(r.value)) { result.submissions = r.value; foundAny = true; }

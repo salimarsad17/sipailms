@@ -12,7 +12,6 @@ import {
   ArrowRight,
   Info,
   Building2,
-  Sparkles,
   UserPlus,
   LogIn,
   Eye,
@@ -385,67 +384,63 @@ export default function Login({
       <div className="absolute bottom-0 right-1/4 w-96 h-96 bg-amber-200/30 rounded-full blur-3xl pointer-events-none"></div>
 
       <div className="max-w-7xl w-full bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200/80 overflow-hidden relative z-10 my-2 lg:my-auto grid grid-cols-1 lg:grid-cols-12">
-        {/* LEFT BANNER: Artwork Resmi Aplikasi Pembelajaran PAI SMP (Rasio 16:9 Penuh Tanpa Terpotong) */}
-        <div className="lg:col-span-7 relative bg-gradient-to-br from-[#060B23] via-[#0D1A42] to-[#08122E] overflow-hidden flex flex-col justify-between p-4 sm:p-6 lg:p-7 gap-4 sm:gap-5 text-white">
-          {/* Ambient glow effects harmonized with the artwork palette */}
-          <div className="absolute -top-24 -left-24 w-72 h-72 bg-cyan-500/20 rounded-full blur-3xl pointer-events-none"></div>
+        {/* LEFT BANNER: Artwork Resmi e-Digital PAI (Rasio 451:280 Penuh & Responsif) */}
+        <div className="lg:col-span-7 relative bg-gradient-to-br from-[#062356] via-[#0B3984] to-[#072659] overflow-hidden flex flex-col justify-between p-4 sm:p-6 lg:p-7 gap-4 sm:gap-5 text-white">
+          {/* Ambient glow effects harmonized with the e-Digital PAI artwork palette */}
+          <div className="absolute -top-24 -left-24 w-72 h-72 bg-sky-400/20 rounded-full blur-3xl pointer-events-none"></div>
           <div className="absolute -bottom-24 -right-24 w-80 h-80 bg-amber-400/15 rounded-full blur-3xl pointer-events-none"></div>
-          <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 bg-blue-600/15 rounded-full blur-3xl pointer-events-none"></div>
+          <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 bg-blue-500/20 rounded-full blur-3xl pointer-events-none"></div>
 
           {/* Top School Identity Bar */}
           <div className="relative z-10 flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-2 bg-white/10 backdrop-blur-md px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-black tracking-wide uppercase text-white border border-cyan-300/30 shadow-sm">
+            <div className="inline-flex items-center gap-2 bg-white/10 backdrop-blur-md px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-black tracking-wide uppercase text-white border border-sky-300/35 shadow-sm">
               <School className="w-3.5 h-3.5 text-amber-300 shrink-0" />
               <span>{sekolah?.namaSekolah || "UPT SMPN 2 Rebang Tangkas"}</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <PWAInstallButton variant="login" />
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-400/15 border border-amber-300/35 text-[10px] sm:text-[11px] font-extrabold text-amber-200 tracking-wider uppercase">
-                <Sparkles className="w-3 h-3 text-amber-300" />
-                <span>PAI Digital SMP</span>
-              </span>
             </div>
           </div>
 
-          {/* Main Hero Image Frame — Exact 2752:1536 Ratio, Zero Cropping, Full Clarity */}
+          {/* Main Hero Image Frame — Exact 451:280 Ratio, Harmonized & Full Clarity */}
           <div className="relative z-10 w-full my-auto">
-            <div className="relative w-full aspect-[2752/1536] rounded-2xl overflow-hidden bg-[#060B23] border border-cyan-400/35 shadow-[0_20px_50px_rgba(0,0,0,0.65)] ring-1 ring-white/15 group">
+            <div className="relative w-full aspect-[451/280] rounded-2xl overflow-hidden bg-[#08337A] border-2 border-sky-300/40 shadow-[0_20px_50px_rgba(4,18,48,0.65)] ring-1 ring-white/20 group">
               <img
-                src="/assets/aistudio/Gemini_Generated_Image_bhus2sbhus2sbhus_ad26feca.jpg"
-                alt="Video, Game, CBT, LMS — Aplikasi Pembelajaran Pendidikan Agama Islam untuk SMP"
+                src="/assets/aistudio/image_935fa12e.png"
+                alt="e-Digital PAI — Kemendikdasmen dan Kemenag | Sadiqul Alim, S.Pd.I., M.Pd."
                 referrerPolicy="no-referrer"
-                className="w-full h-full object-contain transition-transform duration-700 ease-out group-hover:scale-[1.015]"
+                className="w-full h-full object-cover object-center scale-[1.012] transition-transform duration-700 ease-out group-hover:scale-[1.025]"
               />
             </div>
           </div>
 
           {/* Bottom Caption Card (Below Artwork — Never Covers Image Content) */}
-          <div className="relative z-10 bg-white/[0.06] backdrop-blur-md p-3.5 sm:p-4 rounded-2xl border border-white/15 shadow-lg space-y-2.5">
+          <div className="relative z-10 bg-white/[0.08] backdrop-blur-md p-3.5 sm:p-4 rounded-2xl border border-sky-200/20 shadow-lg space-y-2.5">
             <div className="space-y-1">
               <h1 className="text-base sm:text-lg lg:text-xl font-black text-white tracking-tight leading-snug">
                 Aplikasi Pembelajaran Pendidikan Agama Islam SMP
               </h1>
-              <p className="text-[11px] sm:text-xs text-sky-100/85 font-medium leading-relaxed">
+              <p className="text-[11px] sm:text-xs text-sky-100/90 font-medium leading-relaxed">
                 Platform pembelajaran modern terpadu untuk Kelas VII, VIII, &amp; IX: Video Pembelajaran, Game Edukasi, CBT Online, dan LMS Interaktif.
               </p>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-0.5">
-              <div className="px-2.5 py-1.5 rounded-xl bg-sky-500/15 border border-sky-300/25 text-center">
+              <div className="px-2.5 py-1.5 rounded-xl bg-sky-500/20 border border-sky-300/30 text-center">
                 <span className="block text-[10px] font-black tracking-wider uppercase text-sky-200">Video</span>
-                <span className="block text-[10px] text-slate-300 font-medium">Media Ajar</span>
+                <span className="block text-[10px] text-sky-100/80 font-medium">Media Ajar</span>
               </div>
-              <div className="px-2.5 py-1.5 rounded-xl bg-indigo-500/15 border border-indigo-300/25 text-center">
-                <span className="block text-[10px] font-black tracking-wider uppercase text-indigo-200">Game</span>
-                <span className="block text-[10px] text-slate-300 font-medium">Edukasi PAI</span>
+              <div className="px-2.5 py-1.5 rounded-xl bg-blue-500/20 border border-blue-300/30 text-center">
+                <span className="block text-[10px] font-black tracking-wider uppercase text-blue-200">Game</span>
+                <span className="block text-[10px] text-sky-100/80 font-medium">Edukasi PAI</span>
               </div>
-              <div className="px-2.5 py-1.5 rounded-xl bg-amber-400/15 border border-amber-300/30 text-center">
+              <div className="px-2.5 py-1.5 rounded-xl bg-amber-400/15 border border-amber-300/35 text-center">
                 <span className="block text-[10px] font-black tracking-wider uppercase text-amber-200">CBT</span>
-                <span className="block text-[10px] text-slate-300 font-medium">Ujian Online</span>
+                <span className="block text-[10px] text-sky-100/80 font-medium">Ujian Online</span>
               </div>
-              <div className="px-2.5 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-300/25 text-center">
+              <div className="px-2.5 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-300/30 text-center">
                 <span className="block text-[10px] font-black tracking-wider uppercase text-emerald-200">LMS</span>
-                <span className="block text-[10px] text-slate-300 font-medium">Kelas Digital</span>
+                <span className="block text-[10px] text-sky-100/80 font-medium">Kelas Digital</span>
               </div>
             </div>
           </div>
@@ -503,45 +498,91 @@ export default function Login({
               </div>
             </div>
 
-            {/* IDENTITAS RESMI GURU PENGAMPU (MENYATU PERMANEN & TIDAK BISA DIRUBAH) */}
+            {/* LOGO RESMI e-DIGITAL PAI */}
             <div
-              id="identitas-guru-login-resmi"
-              className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-emerald-950 via-slate-900 to-emerald-900 p-3.5 sm:p-4 text-white shadow-lg border border-emerald-600/40"
+              id="brand-logo-edigital-login"
+              className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#062356] via-[#0B3984] to-[#082C6C] p-4 sm:p-5 text-white shadow-lg border border-sky-300/30"
             >
-              {/* Decorative subtle ambient lights */}
-              <div className="absolute top-0 right-0 -mr-6 -mt-6 w-32 h-32 rounded-full bg-amber-400/10 blur-xl pointer-events-none"></div>
-              <div className="absolute bottom-0 left-1/4 w-24 h-24 rounded-full bg-emerald-500/15 blur-lg pointer-events-none"></div>
+              {/* Subtle ambient glow harmonized with the e-Digital palette */}
+              <div className="absolute -top-10 -right-10 w-36 h-36 rounded-full bg-sky-400/20 blur-2xl pointer-events-none"></div>
+              <div className="absolute -bottom-10 left-1/4 w-28 h-28 rounded-full bg-amber-400/15 blur-2xl pointer-events-none"></div>
 
-              <div className="relative z-10 flex items-center justify-between gap-3">
-                {/* Informasi Identitas Pendidik */}
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/50 text-[10px] sm:text-[11px] font-black text-amber-300 uppercase tracking-wider shadow-2xs">
-                      <Sparkles className="w-2.5 h-2.5 text-amber-400" />
-                      <span>Guru Pengampu PAI</span>
-                    </span>
-                    <span className="text-[10px] text-emerald-300 font-bold hidden sm:inline">
-                      {sekolah?.namaSekolah || "UPT SMPN 2 Rebang Tangkas"}
-                    </span>
-                  </div>
-
-                  <h3 className="text-sm sm:text-base font-black text-white tracking-tight leading-snug drop-shadow-xs">
-                    {teachers.nama || "Sadiqul Alim, S.Pd.I., M.Pd."}
-                  </h3>
-
-                  <div className="text-[11px] text-emerald-200/90 font-medium flex items-center gap-2 flex-wrap">
-                    <span className="inline-flex items-center gap-1 text-emerald-100 font-bold bg-emerald-900/80 px-2 py-0.5 rounded-md border border-emerald-700/60 text-[11px]">
-                      <UserCheck className="w-3 h-3 text-amber-400" />
-                      <span>Pendidik PAI Terverifikasi</span>
-                    </span>
-                    <span className="text-slate-300 text-[10px]">
-                      Sertifikasi Kemenag RI
-                    </span>
-                  </div>
+              <div className="relative z-10 flex items-center gap-4">
+                {/* Custom SVG Emblem e-Digital */}
+                <div className="shrink-0 w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-br from-[#0E4AA8] to-[#051B44] border border-sky-300/40 shadow-md flex items-center justify-center p-2">
+                  <svg
+                    viewBox="0 0 64 64"
+                    className="w-full h-full"
+                    fill="none"
+                    xmlns="http://www.w3.org/2000/svg"
+                    aria-hidden="true"
+                  >
+                    <defs>
+                      <linearGradient id="edig-orbit" x1="8" y1="16" x2="56" y2="48" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stopColor="#38BDF8" />
+                        <stop offset="50%" stopColor="#BAE6FD" />
+                        <stop offset="100%" stopColor="#FBBF24" />
+                      </linearGradient>
+                      <linearGradient id="edig-book-l" x1="16" y1="22" x2="32" y2="44" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stopColor="#FFFFFF" />
+                        <stop offset="100%" stopColor="#BAE6FD" />
+                      </linearGradient>
+                      <linearGradient id="edig-book-r" x1="32" y1="22" x2="48" y2="44" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stopColor="#E0F2FE" />
+                        <stop offset="100%" stopColor="#7DD3FC" />
+                      </linearGradient>
+                    </defs>
+                    {/* Orbital digital ring */}
+                    <ellipse
+                      cx="32"
+                      cy="34"
+                      rx="26"
+                      ry="12"
+                      transform="rotate(-18 32 34)"
+                      stroke="url(#edig-orbit)"
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                    />
+                    {/* Open digital book */}
+                    <path
+                      d="M16 23C21 21 27.5 22.5 32 26V45C27.5 41.5 21 40.5 16 42.5V23Z"
+                      fill="url(#edig-book-l)"
+                    />
+                    <path
+                      d="M48 23C43 21 36.5 22.5 32 26V45C36.5 41.5 43 40.5 48 42.5V23Z"
+                      fill="url(#edig-book-r)"
+                    />
+                    <path
+                      d="M14 43.5C19.5 41.5 26.5 42.5 32 46.5C37.5 42.5 44.5 41.5 50 43.5"
+                      stroke="#FBBF24"
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                    />
+                    {/* Golden digital star crest */}
+                    <path
+                      d="M32 10L34 15.5L39.5 17.5L34 19.5L32 25L30 19.5L24.5 17.5L30 15.5L32 10Z"
+                      fill="#FCD34D"
+                    />
+                    {/* Orbital digital node */}
+                    <circle cx="52" cy="23" r="3" fill="#FBBF24" />
+                  </svg>
                 </div>
 
-                <div className="hidden sm:flex items-center justify-center w-10 h-10 rounded-xl bg-amber-400/15 border border-amber-400/30 text-amber-300 shrink-0">
-                  <ShieldCheck className="w-5 h-5 text-amber-400" />
+                {/* Enlarged Wordmark */}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline gap-2.5 flex-wrap leading-none">
+                    <span className="font-display text-[32px] sm:text-[38px] font-black tracking-tight drop-shadow-sm">
+                      <span className="bg-gradient-to-br from-amber-300 via-yellow-200 to-amber-400 bg-clip-text text-transparent">
+                        e-
+                      </span>
+                      <span className="bg-gradient-to-r from-white via-sky-100 to-cyan-200 bg-clip-text text-transparent">
+                        Digital
+                      </span>
+                    </span>
+                    <span className="font-display text-lg sm:text-xl font-extrabold tracking-widest uppercase text-amber-300">
+                      PAI
+                    </span>
+                  </div>
                 </div>
               </div>
             </div>

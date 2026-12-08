@@ -25,6 +25,16 @@
   .cbt-transition {
     transition: all 240ms cubic-bezier(0.16, 1, 0.3, 1);
   }
+  .score-input {
+    -moz-appearance: textfield;
+    appearance: textfield;
+    font-variant-numeric: tabular-nums;
+  }
+  .score-input::-webkit-inner-spin-button,
+  .score-input::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
 }
 
 @keyframes fadeIn {

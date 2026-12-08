@@ -83,21 +83,22 @@ export default function RekapNilai({
   const [selectedClass, setSelectedClass] = useState("Semua");
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Helper to normalize and match class IDs flexibly (e.g. VII-A, Kelas 7 A, 7A -> 7A)
+  // Helper to normalize and match class IDs flexibly (e.g. VII-A, Kelas 7 A, VII/A, 7A -> 7A)
   const normalizeClassId = (rawId?: string): string => {
     if (!rawId) return "";
     let cleaned = rawId
+      .replace(/\u00A0/g, " ")
       .toUpperCase()
       .trim()
-      .replace(/^(KELAS|ROMBEL|KLS)\s+/i, "");
+      .replace(/^(KELAS|ROMBEL|KLS)[\s:.\-/]+/i, "");
     cleaned = cleaned
       .replace(/\bVIII\b/g, "8")
-      .replace(/^VIII(?=[\s\-._A-Z0-9])/g, "8")
+      .replace(/^VIII(?=[\s\-._/:,A-Z0-9])/g, "8")
       .replace(/\bVII\b/g, "7")
-      .replace(/^VII(?=[\s\-._A-Z0-9])/g, "7")
+      .replace(/^VII(?=[\s\-._/:,A-Z0-9])/g, "7")
       .replace(/\bIX\b/g, "9")
-      .replace(/^IX(?=[\s\-._A-Z0-9])/g, "9");
-    return cleaned.replace(/[\s\-._]+/g, "");
+      .replace(/^IX(?=[\s\-._/:,A-Z0-9])/g, "9");
+    return cleaned.replace(/[\s\-._/:,()]+/g, "");
   };
 
   const isClassMatch = (classA?: string, classB?: string): boolean => {
@@ -112,12 +113,33 @@ export default function RekapNilai({
   };
 
   const normalizeNisnMatch = (raw?: string): string => {
-    const digits = (raw || "").replace(/[^0-9]/g, "");
-    return digits ? digits.replace(/^0+/, "") || "0" : (raw || "").trim().toLowerCase();
+    const trimmed = (raw || "").trim();
+    if (!trimmed) return "";
+    if (trimmed.toUpperCase().startsWith("UPL_")) return trimmed.toLowerCase();
+    const digits = trimmed.replace(/[^0-9]/g, "");
+    if (!digits) return trimmed.toLowerCase();
+    const withoutLeadingZeros = digits.replace(/^0+/, "");
+    return withoutLeadingZeros || "";
   };
 
   const normalizeNameKey = (raw?: string): string =>
-    (raw || "").trim().toLowerCase().replace(/\s+/g, " ");
+    (raw || "")
+      .replace(/\u00A0/g, " ")
+      .toLowerCase()
+      .replace(/[.,'`"()\-_/]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  const compactAlphaNumName = (raw?: string): string =>
+    (raw || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+  const getRekapIdentityKey = (r: { siswaNisn?: string; siswaNama?: string; kelasId?: string }): string => {
+    const norm = normalizeNisnMatch(r.siswaNisn);
+    if (norm) return norm;
+    const nameKey = normalizeNameKey(r.siswaNama);
+    const clsKey = normalizeClassId(r.kelasId);
+    return nameKey ? `name:${clsKey}:${nameKey}` : "";
+  };
 
   // Derived strictly ONLY from Data Kelas (classes)
   const availableClasses = useMemo(() => {
@@ -173,8 +195,10 @@ export default function RekapNilai({
   const [uploadRekapRawText, setUploadRekapRawText] = useState("");
   const [uploadParsedRecords, setUploadParsedRecords] = useState<RekapNilaiTotal[]>([]);
   const [uploadRekapError, setUploadRekapError] = useState<string | null>(null);
+  const [uploadRekapSkippedInfo, setUploadRekapSkippedInfo] = useState<string | null>(null);
   const [uploadTargetClass, setUploadTargetClass] = useState<string>("Semua");
   const lastRekapMatrixRef = React.useRef<unknown[][] | null>(null);
+  const lastRekapSheetsRef = React.useRef<{ sheetName: string; matrix: unknown[][] }[] | null>(null);
   const [rekapToast, setRekapToast] = useState<string | null>(null);
 
   const showRekapToast = (msg: string) => {
@@ -182,260 +206,741 @@ export default function RekapNilai({
     setTimeout(() => setRekapToast(null), 4000);
   };
 
+  const cellToCleanString = (val: unknown): string => {
+    if (val === undefined || val === null) return "";
+    if (typeof val === "number") {
+      if (!isFinite(val)) return "";
+      if (Number.isInteger(val) && Math.abs(val) >= 1e9) {
+        return val.toFixed(0);
+      }
+      return String(val);
+    }
+    return String(val)
+      .replace(/^\uFEFF/, "")
+      .replace(/\u00A0/g, " ")
+      .trim();
+  };
+
   const clampScore = (val: unknown, fallback = 0): number => {
-    if (val === undefined || val === null || val === "") return fallback;
-    const num = Number(String(val).replace(",", ".").trim());
+    const raw = cellToCleanString(val).replace(/%$/, "").replace(",", ".").trim();
+    if (!raw) return fallback;
+    const num = Number(raw);
     if (isNaN(num)) return fallback;
     return Math.min(100, Math.max(0, Math.round(num)));
   };
 
   const cleanNisnCell = (raw: unknown): string => {
-    return String(raw ?? "")
+    let s = cellToCleanString(raw)
       .replace(/^="/, "")
+      .replace(/^'/, "")
       .replace(/"$/, "")
-      .replace(/[^0-9]/g, "")
       .trim();
+    if (/^\d+(?:[.,]\d+)?[eE][+-]?\d+$/.test(s)) {
+      const n = Number(s.replace(",", "."));
+      if (isFinite(n)) s = Math.round(n).toFixed(0);
+    }
+    const digits = s.replace(/[^0-9]/g, "").trim();
+    if (!digits || /^0+$/.test(digits)) return "";
+    return digits;
   };
 
   const hasScoreInput = (val: unknown): boolean => {
-    if (val === undefined || val === null) return false;
-    const s = String(val).trim();
-    if (s === "" || s === "-") return false;
+    const s = cellToCleanString(val).replace(/%$/, "");
+    if (!s || s === "-") return false;
     const num = Number(s.replace(",", "."));
     return !isNaN(num);
   };
 
-  const parseRekapMatrixRows = (matrix: unknown[][], targetClassOverride?: string) => {
-    lastRekapMatrixRef.current = matrix;
-    const effectiveTarget = targetClassOverride ?? uploadTargetClass;
-    const rows = matrix
-      .map((r) => (Array.isArray(r) ? r.map((c) => String(c ?? "").trim()) : []))
-      .filter((r) => r.some((c) => c !== ""));
+  // True quote-aware RFC-4180 parser handling embedded newlines inside quoted cells
+  const parseDelimitedTextToMatrix = (text: string): string[][] => {
+    const cleanText = text.replace(/^\uFEFF/, "");
+    if (!cleanText.trim()) return [];
 
-    if (rows.length === 0) {
-      setUploadRekapError("Berkas atau teks masih kosong.");
-      setUploadParsedRecords([]);
-      return;
+    let inQ = false;
+    let tabCount = 0;
+    let semiCount = 0;
+    let commaCount = 0;
+    const scanLen = Math.min(cleanText.length, 4000);
+    for (let i = 0; i < scanLen; i++) {
+      const ch = cleanText[i];
+      if (ch === '"') inQ = !inQ;
+      else if (!inQ) {
+        if (ch === "\t") tabCount++;
+        else if (ch === ";") semiCount++;
+        else if (ch === ",") commaCount++;
+      }
     }
 
-    // Find header row index if present
-    let headerIdx = -1;
-    const colMap = {
-      nisn: -1,
-      nama: -1,
-      kelas: -1,
-      kuis: -1,
-      tugas: -1,
-      diskusi: -1,
-      pts: -1,
-      pas: -1,
-      hafalan: -1,
-      sholat: -1,
-      wudhu: -1
-    };
+    const delimiter =
+      tabCount >= semiCount && tabCount >= commaCount && tabCount > 0
+        ? "\t"
+        : semiCount >= commaCount && semiCount > 0
+        ? ";"
+        : ",";
 
-    for (let i = 0; i < Math.min(rows.length, 15); i++) {
-      const lowerRow = rows[i].map((c) => c.toLowerCase().trim());
-      const hasHeaderCue = lowerRow.some(
-        (c) =>
-          c.includes("nisn") ||
-          c.includes("nama") ||
-          c.includes("peserta didik") ||
-          c.includes("kuis") ||
-          c === "pts" ||
-          c === "uts" ||
-          c === "pas" ||
-          c === "uas"
-      );
-      if (hasHeaderCue) {
-        headerIdx = i;
-        lowerRow.forEach((cell, idx) => {
-          const compact = cell.replace(/\s+/g, "");
-          if (cell.includes("nisn") && colMap.nisn === -1) colMap.nisn = idx;
-          else if (
-            (cell.includes("nama") || cell === "siswa" || cell.includes("peserta didik") || cell === "murid") &&
-            colMap.nama === -1
-          ) {
-            colMap.nama = idx;
-          } else if ((cell.includes("kelas") || cell.includes("rombel")) && colMap.kelas === -1) {
-            colMap.kelas = idx;
-          } else if ((cell.includes("kuis") || cell.includes("quiz") || cell.includes("uh")) && colMap.kuis === -1) {
-            colMap.kuis = idx;
-          } else if (cell.includes("tugas") && colMap.tugas === -1) {
-            colMap.tugas = idx;
-          } else if ((cell.includes("diskusi") || cell.includes("keaktifan")) && colMap.diskusi === -1) {
-            colMap.diskusi = idx;
-          } else if (
-            (cell.includes("pts") || compact === "uts" || cell.includes("tengah semester")) &&
-            colMap.pts === -1
-          ) {
-            colMap.pts = idx;
-          } else if (
-            (cell.includes("pas") || compact === "uas" || compact === "sas" || cell.includes("akhir semester")) &&
-            colMap.pas === -1
-          ) {
-            colMap.pas = idx;
-          } else if ((cell.includes("hafalan") || cell.includes("juz")) && colMap.hafalan === -1) {
-            colMap.hafalan = idx;
-          } else if (cell.includes("sholat") && colMap.sholat === -1) {
-            colMap.sholat = idx;
-          } else if (cell.includes("wudhu") && colMap.wudhu === -1) {
-            colMap.wudhu = idx;
+    const matrix: string[][] = [];
+    let row: string[] = [];
+    let current = "";
+    let insideQuotes = false;
+
+    for (let i = 0; i < cleanText.length; i++) {
+      const ch = cleanText[i];
+      const next = cleanText[i + 1];
+
+      if (ch === '"') {
+        if (insideQuotes && next === '"') {
+          current += '"';
+          i++;
+        } else {
+          insideQuotes = !insideQuotes;
+        }
+      } else if (ch === delimiter && !insideQuotes) {
+        row.push(current.trim());
+        current = "";
+      } else if ((ch === "\r" || ch === "\n") && !insideQuotes) {
+        if (ch === "\r" && next === "\n") i++;
+        row.push(current.trim());
+        if (row.some((c) => c !== "")) {
+          matrix.push(row);
+        }
+        row = [];
+        current = "";
+      } else {
+        current += ch;
+      }
+    }
+
+    if (current || row.length > 0) {
+      row.push(current.trim());
+      if (row.some((c) => c !== "")) {
+        matrix.push(row);
+      }
+    }
+
+    return matrix;
+  };
+
+  const sheetToMatrixWithMerges = (ws: XLSX.WorkSheet): unknown[][] => {
+    const matrix = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: "", raw: true });
+    const merges = ws["!merges"] || [];
+    merges.forEach((m) => {
+      const anchorVal = matrix[m.s.r]?.[m.s.c];
+      const anchorStr = cellToCleanString(anchorVal);
+      if (!anchorStr) return;
+
+      const isVerticalMerge = m.e.r > m.s.r;
+      const isHeaderGroupHorizontalMerge =
+        m.s.r <= 25 &&
+        m.e.c > m.s.c &&
+        /ulangan|uh|ph|tugas|sumatif|formatif|penilaian|nilai|pts|pas|hafalan|sholat|wudhu/i.test(anchorStr);
+
+      if (isVerticalMerge || isHeaderGroupHorizontalMerge) {
+        for (let r = m.s.r; r <= m.e.r; r++) {
+          if (!matrix[r]) continue;
+          for (let c = m.s.c; c <= m.e.c; c++) {
+            if (r === m.s.r && c === m.s.c) continue;
+            if (cellToCleanString(matrix[r][c]) === "") {
+              matrix[r][c] = anchorVal;
+            }
           }
+        }
+      }
+    });
+    return matrix;
+  };
+
+  type RekapColMap = {
+    nisn: number;
+    nama: number;
+    kelas: number;
+    kuis: number;
+    tugas: number;
+    diskusi: number;
+    pts: number;
+    pas: number;
+    hafalan: number;
+    sholat: number;
+    wudhu: number;
+    rerataFormatif: number;
+    uhCols: number[];
+    tCols: number[];
+  };
+
+  const createEmptyRekapColMap = (): RekapColMap => ({
+    nisn: -1,
+    nama: -1,
+    kelas: -1,
+    kuis: -1,
+    tugas: -1,
+    diskusi: -1,
+    pts: -1,
+    pas: -1,
+    hafalan: -1,
+    sholat: -1,
+    wudhu: -1,
+    rerataFormatif: -1,
+    uhCols: Array(10).fill(-1),
+    tCols: Array(5).fill(-1)
+  });
+
+  const isMetadataNamaLabel = (cell: string): boolean =>
+    /nama\s*(sekolah|madrasah|instansi|lembaga|guru|pendidik|pengampu|kepala|wali|mapel|mata pelajaran|kabupaten|kota|provinsi)/i.test(
+      cell
+    );
+
+  const stripHeaderDateSuffix = (raw: string): string =>
+    raw
+      .split(/[\r\n]+/)[0]
+      .replace(/\([^)]*\)/g, " ")
+      .replace(/\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  const mapRekapColumnsFromRow = (lowerRow: string[], colMap: RekapColMap) => {
+    lowerRow.forEach((cellRaw, idx) => {
+      const cell = cellRaw.toLowerCase().trim();
+      if (!cell || cell.length > 60) return;
+
+      const cleanedTitle = stripHeaderDateSuffix(cell);
+      const compact = cleanedTitle.replace(/[\s\-_.:()]/g, "");
+      if (!compact) return;
+
+      if (
+        (cell.includes("nisn") ||
+          /\bnis\b/.test(cleanedTitle) ||
+          cleanedTitle.includes("no induk") ||
+          cleanedTitle.includes("nomor induk")) &&
+        colMap.nisn === -1
+      ) {
+        colMap.nisn = idx;
+      } else if (
+        !isMetadataNamaLabel(cleanedTitle) &&
+        (cleanedTitle.includes("nama siswa") ||
+          cleanedTitle.includes("nama peserta") ||
+          cleanedTitle.includes("nama lengkap") ||
+          cleanedTitle.includes("peserta didik") ||
+          cleanedTitle === "nama" ||
+          cleanedTitle === "siswa" ||
+          cleanedTitle === "murid") &&
+        colMap.nama === -1
+      ) {
+        colMap.nama = idx;
+      } else if (
+        (cleanedTitle === "kelas" ||
+          cleanedTitle.includes("kelas") ||
+          cleanedTitle.includes("rombel") ||
+          cleanedTitle === "kls") &&
+        !cleanedTitle.includes("wali kelas") &&
+        colMap.kelas === -1
+      ) {
+        colMap.kelas = idx;
+      } else if (
+        /^(nilai)?(uh|ph|ulanganharian|ulangan|penilaianharian|formatif|tp|lm)0*([1-9]|10)$/.test(compact)
+      ) {
+        const uIdx = parseInt(compact.replace(/[^0-9]/g, ""), 10) - 1;
+        if (uIdx >= 0 && uIdx < 10 && colMap.uhCols[uIdx] === -1) {
+          colMap.uhCols[uIdx] = idx;
+        }
+      } else if (/^(nilai)?(t|tugas|tugasterstruktur|lkpd|pr|portofolio)0*([1-5])$/.test(compact)) {
+        const tIdx = parseInt(compact.replace(/[^0-9]/g, ""), 10) - 1;
+        if (tIdx >= 0 && tIdx < 5 && colMap.tCols[tIdx] === -1) {
+          colMap.tCols[tIdx] = idx;
+        }
+      } else if (
+        (cleanedTitle.includes("kuis") ||
+          cleanedTitle.includes("quiz") ||
+          compact === "nilaiformatif" ||
+          compact === "nilaiuh" ||
+          compact === "uh") &&
+        colMap.kuis === -1
+      ) {
+        colMap.kuis = idx;
+      } else if (
+        (cleanedTitle.includes("tugas") ||
+          cleanedTitle.includes("penugasan") ||
+          compact === "lkpd") &&
+        colMap.tugas === -1
+      ) {
+        colMap.tugas = idx;
+      } else if (
+        (compact === "rerataformatif" || compact === "reratauh" || compact === "ratauh") &&
+        colMap.rerataFormatif === -1
+      ) {
+        colMap.rerataFormatif = idx;
+      } else if (
+        (cleanedTitle.includes("diskusi") ||
+          cleanedTitle.includes("keaktifan") ||
+          cleanedTitle.includes("observasi")) &&
+        colMap.diskusi === -1
+      ) {
+        colMap.diskusi = idx;
+      } else if (
+        (compact === "pts" ||
+          compact === "sts" ||
+          compact === "uts" ||
+          compact === "ats" ||
+          compact === "nilaipts" ||
+          compact === "nilaists" ||
+          compact === "sumatifpts" ||
+          cleanedTitle.includes("tengah semester")) &&
+        colMap.pts === -1
+      ) {
+        colMap.pts = idx;
+      } else if (
+        (compact === "pas" ||
+          compact === "sas" ||
+          compact === "uas" ||
+          compact === "aas" ||
+          compact === "nilaipas" ||
+          compact === "nilaisas" ||
+          compact === "sumatifpas" ||
+          cleanedTitle.includes("akhir semester")) &&
+        colMap.pas === -1
+      ) {
+        colMap.pas = idx;
+      } else if (
+        (cleanedTitle.includes("hafalan") ||
+          cleanedTitle.includes("juz") ||
+          cleanedTitle.includes("tahfid") ||
+          cleanedTitle.includes("setoran")) &&
+        colMap.hafalan === -1
+      ) {
+        colMap.hafalan = idx;
+      } else if ((cleanedTitle.includes("sholat") || cleanedTitle.includes("salat")) && colMap.sholat === -1) {
+        colMap.sholat = idx;
+      } else if (
+        (cleanedTitle.includes("wudhu") || cleanedTitle.includes("wudu") || cleanedTitle.includes("thaharah")) &&
+        colMap.wudhu === -1
+      ) {
+        colMap.wudhu = idx;
+      }
+    });
+  };
+
+  const countMappedRekapCols = (c: RekapColMap): number => {
+    let score = 0;
+    if (c.nisn >= 0) score++;
+    if (c.nama >= 0) score++;
+    if (c.kelas >= 0) score++;
+    if (c.kuis >= 0) score++;
+    if (c.tugas >= 0) score++;
+    if (c.diskusi >= 0) score++;
+    if (c.pts >= 0) score++;
+    if (c.pas >= 0) score++;
+    if (c.hafalan >= 0) score++;
+    if (c.sholat >= 0) score++;
+    if (c.wudhu >= 0) score++;
+    if (c.rerataFormatif >= 0) score++;
+    score += c.uhCols.filter((x) => x >= 0).length;
+    score += c.tCols.filter((x) => x >= 0).length;
+    return score;
+  };
+
+  const detectRekapHeaderAt = (rows: string[][], fromIdx: number, maxScan: number) => {
+    let bestIdx = -1;
+    let bestCols = createEmptyRekapColMap();
+    let bestScore = 0;
+    let bestStartRow = fromIdx;
+    let bestHasIdentity = false;
+    let bestHasScore = false;
+
+    const limit = Math.min(rows.length, fromIdx + maxScan);
+    for (let i = fromIdx; i < limit; i++) {
+      const lowerRow = rows[i].map((c) => c.toLowerCase().trim());
+      const candidateCols = createEmptyRekapColMap();
+      mapRekapColumnsFromRow(lowerRow, candidateCols);
+
+      let usedNextRow = false;
+      if (i + 1 < rows.length) {
+        const nextLower = rows[i + 1].map((c) => c.toLowerCase().trim());
+        const nextHasNisnDigits =
+          candidateCols.nisn >= 0 && cleanNisnCell(rows[i + 1][candidateCols.nisn]).length >= 4;
+
+        let carriedGroup = "";
+        const combinedSubRow = nextLower.map((subCell, colIdx) => {
+          const parentCell = stripHeaderDateSuffix(lowerRow[colIdx] || "");
+          if (/ulangan|uh\b|ph\b|penilaian harian|formatif/i.test(parentCell)) {
+            carriedGroup = "uh";
+          } else if (/tugas|lkpd|portofolio/i.test(parentCell)) {
+            carriedGroup = "t";
+          } else if (parentCell && !/sumatif|penilaian|nilai/i.test(parentCell)) {
+            carriedGroup = "";
+          }
+          const bareNum = subCell.replace(/[\s.]/g, "");
+          if (carriedGroup === "uh" && /^(?:[1-9]|10)$/.test(bareNum)) {
+            return `uh ${bareNum}`;
+          }
+          if (carriedGroup === "t" && /^[1-5]$/.test(bareNum)) {
+            return `t ${bareNum}`;
+          }
+          return subCell;
         });
-        break;
+
+        const isNextSubHeader =
+          !nextHasNisnDigits &&
+          combinedSubRow.some((c) => {
+            const compact = stripHeaderDateSuffix(c).replace(/[\s\-_.:()]/g, "");
+            return (
+              c.includes("kuis") ||
+              c.includes("tugas") ||
+              compact === "pts" ||
+              compact === "sts" ||
+              compact === "pas" ||
+              compact === "sas" ||
+              /^(uh|ph|formatif|sumatif|tp|lm)0*([1-9]|10)$/.test(compact) ||
+              /^(t|tugas|lkpd|pr)0*([1-5])$/.test(compact)
+            );
+          });
+        if (isNextSubHeader) {
+          mapRekapColumnsFromRow(combinedSubRow, candidateCols);
+          usedNextRow = true;
+        }
+      }
+
+      const colScore = countMappedRekapCols(candidateCols);
+      const hasIdentityCol = candidateCols.nisn >= 0 || candidateCols.nama >= 0;
+      const hasScoreCol =
+        candidateCols.kuis >= 0 ||
+        candidateCols.tugas >= 0 ||
+        candidateCols.diskusi >= 0 ||
+        candidateCols.pts >= 0 ||
+        candidateCols.pas >= 0 ||
+        candidateCols.hafalan >= 0 ||
+        candidateCols.sholat >= 0 ||
+        candidateCols.wudhu >= 0 ||
+        candidateCols.rerataFormatif >= 0 ||
+        candidateCols.uhCols.some((x) => x >= 0) ||
+        candidateCols.tCols.some((x) => x >= 0);
+
+      if (colScore >= 2 && (hasIdentityCol || hasScoreCol) && colScore > bestScore) {
+        bestScore = colScore;
+        bestIdx = i;
+        bestCols = candidateCols;
+        bestStartRow = usedNextRow ? i + 2 : i + 1;
+        bestHasIdentity = hasIdentityCol;
+        bestHasScore = hasScoreCol;
+        if (hasIdentityCol && hasScoreCol && colScore >= 4) {
+          break;
+        }
       }
     }
 
-    const startRow = headerIdx >= 0 ? headerIdx + 1 : 0;
-    const parsed: RekapNilaiTotal[] = [];
+    return {
+      headerIdx: bestIdx,
+      colMap: bestCols,
+      startRow: bestStartRow,
+      score: bestScore,
+      hasIdentityCol: bestHasIdentity,
+      hasScoreCol: bestHasScore
+    };
+  };
 
-    for (let i = startRow; i < rows.length; i++) {
-      const cols = rows[i];
-      const joinedLower = cols.join(" ").toLowerCase();
-      if (
-        joinedLower.includes("rata-rata") ||
-        joinedLower.includes("mengetahui") ||
-        joinedLower.includes("kepala upt") ||
-        joinedLower.includes("=== kelompok") ||
-        joinedLower.startsWith("nip.")
-      ) {
-        continue;
+  const extractBannerClassHint = (cols: string[]): string => {
+    const nonEmpty = cols.map((c) => c.trim()).filter(Boolean);
+    if (nonEmpty.length === 0 || nonEmpty.length > 3) return "";
+    const joined = nonEmpty.join(" ");
+    const match = joined.match(/(?:KELOMPOK\s+ROMBEL\s+KELAS|ROMBEL|KELAS)\s*[:\-]?\s*([A-Z0-9VIIX\-.\s/]{2,12})/i);
+    if (!match) return "";
+    const candidate = match[1].trim();
+    return availableClasses.find((c) => isClassMatch(c.id, candidate))?.id || "";
+  };
+
+  const findMatchingStudentRecord = (
+    rawNisnKey: string,
+    rawNama: string,
+    hintClass: string
+  ): Siswa | undefined => {
+    if (rawNisnKey) {
+      const nisnMatches = students.filter((s) => normalizeNisnMatch(s.nisn) === rawNisnKey);
+      if (nisnMatches.length === 1) return nisnMatches[0];
+      if (nisnMatches.length > 1) {
+        return (
+          (hintClass ? nisnMatches.find((s) => isClassMatch(s.kelasId, hintClass)) : undefined) ||
+          nisnMatches[0]
+        );
       }
-
-      let rawNisn = "";
-      let rawNama = "";
-      let rawKelas = "";
-      let noColOffset = 0;
-
-      if (headerIdx >= 0) {
-        rawNisn = colMap.nisn >= 0 ? cleanNisnCell(cols[colMap.nisn]) : "";
-        rawNama = colMap.nama >= 0 ? (cols[colMap.nama] || "").trim() : "";
-        rawKelas = colMap.kelas >= 0 ? (cols[colMap.kelas] || "").trim() : "";
-      } else {
-        const firstDigits = cleanNisnCell(cols[0]);
-        const hasNoCol = cols.length >= 11 && firstDigits.length <= 3 && cleanNisnCell(cols[1]).length >= 4;
-        noColOffset = hasNoCol ? 1 : 0;
-        rawNisn = cleanNisnCell(cols[noColOffset]);
-        rawNama = (cols[noColOffset + 1] || "").trim();
-        rawKelas = (cols[noColOffset + 2] || "").trim();
-      }
-
-      if (!rawNisn && !rawNama) continue;
-      if (/^(no|nomor)$/i.test(rawNama) || /^(nama|nama siswa)$/i.test(rawNama)) continue;
-
-      const rawNisnKey = normalizeNisnMatch(rawNisn);
-      const rawNameKey = normalizeNameKey(rawNama);
-      const matchedStudent =
-        (rawNisnKey !== ""
-          ? students.find((s) => normalizeNisnMatch(s.nisn) === rawNisnKey)
-          : undefined) ||
-        (rawNameKey !== ""
-          ? students.find((s) => normalizeNameKey(s.nama) === rawNameKey)
-          : undefined);
-
-      const fallbackClass =
-        effectiveTarget && effectiveTarget !== "Semua"
-          ? effectiveTarget
-          : selectedClass !== "Semua"
-          ? selectedClass
-          : classes[0]?.id || "VII-A";
-
-      const rawOrMatchedClass = matchedStudent?.kelasId || rawKelas || fallbackClass;
-      const canonicalClass =
-        availableClasses.find((c) => isClassMatch(c.id, rawOrMatchedClass))?.id || rawOrMatchedClass;
-
-      if (
-        effectiveTarget &&
-        effectiveTarget !== "Semua" &&
-        !isClassMatch(canonicalClass, effectiveTarget) &&
-        (rawKelas !== "" || Boolean(matchedStudent?.kelasId))
-      ) {
-        continue;
-      }
-
-      const finalKelas =
-        effectiveTarget && effectiveTarget !== "Semua" && !rawKelas && !matchedStudent?.kelasId
-          ? effectiveTarget
-          : canonicalClass;
-
-      const finalNama = matchedStudent?.nama || rawNama || `Siswa ${rawNisn}`;
-      const synthSlug = `${normalizeClassId(finalKelas)}_${normalizeNameKey(finalNama).replace(/[^a-z0-9]/g, "")}`;
-      const finalNisn = matchedStudent?.nisn || rawNisn || `UPL_${synthSlug}`;
-      const finalNisnKey = normalizeNisnMatch(finalNisn) || finalNisn;
-
-      const existingRekap = rekapNilai.find(
-        (r) =>
-          (normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim()) === finalNisnKey ||
-          (rawNameKey !== "" && normalizeNameKey(r.siswaNama) === rawNameKey)
-      );
-
-      let kuis = existingRekap?.formatifKuis ?? 80;
-      let tugas = existingRekap?.formatifTugas ?? 80;
-      let diskusi = existingRekap?.formatifDiskusi ?? 80;
-      let pts = existingRekap?.sumatifPts ?? 80;
-      let pas = existingRekap?.sumatifPas ?? 80;
-      let hafalan = existingRekap?.hafalanJuzAmmaScore ?? 80;
-      let sholat = existingRekap?.praktikSholat ?? 80;
-      let wudhu = existingRekap?.praktikWudhu ?? 80;
-
-      if (headerIdx >= 0) {
-        if (colMap.kuis >= 0 && hasScoreInput(cols[colMap.kuis])) kuis = clampScore(cols[colMap.kuis], kuis);
-        if (colMap.tugas >= 0 && hasScoreInput(cols[colMap.tugas])) tugas = clampScore(cols[colMap.tugas], tugas);
-        if (colMap.diskusi >= 0 && hasScoreInput(cols[colMap.diskusi])) diskusi = clampScore(cols[colMap.diskusi], diskusi);
-        if (colMap.pts >= 0 && hasScoreInput(cols[colMap.pts])) pts = clampScore(cols[colMap.pts], pts);
-        if (colMap.pas >= 0 && hasScoreInput(cols[colMap.pas])) pas = clampScore(cols[colMap.pas], pas);
-        if (colMap.hafalan >= 0 && hasScoreInput(cols[colMap.hafalan])) hafalan = clampScore(cols[colMap.hafalan], hafalan);
-        if (colMap.sholat >= 0 && hasScoreInput(cols[colMap.sholat])) sholat = clampScore(cols[colMap.sholat], sholat);
-        if (colMap.wudhu >= 0 && hasScoreInput(cols[colMap.wudhu])) wudhu = clampScore(cols[colMap.wudhu], wudhu);
-      } else {
-        if (hasScoreInput(cols[noColOffset + 3])) kuis = clampScore(cols[noColOffset + 3], kuis);
-        if (hasScoreInput(cols[noColOffset + 4])) tugas = clampScore(cols[noColOffset + 4], tugas);
-        if (hasScoreInput(cols[noColOffset + 5])) diskusi = clampScore(cols[noColOffset + 5], diskusi);
-        if (hasScoreInput(cols[noColOffset + 6])) pts = clampScore(cols[noColOffset + 6], pts);
-        if (hasScoreInput(cols[noColOffset + 7])) pas = clampScore(cols[noColOffset + 7], pas);
-        if (hasScoreInput(cols[noColOffset + 8])) hafalan = clampScore(cols[noColOffset + 8], hafalan);
-        if (hasScoreInput(cols[noColOffset + 9])) sholat = clampScore(cols[noColOffset + 9], sholat);
-        if (hasScoreInput(cols[noColOffset + 10])) wudhu = clampScore(cols[noColOffset + 10], wudhu);
-      }
-
-      parsed.push({
-        siswaNisn: finalNisn,
-        siswaNama: finalNama,
-        kelasId: finalKelas,
-        formatifKuis: kuis,
-        formatifTugas: tugas,
-        formatifDiskusi: diskusi,
-        sumatifPts: pts,
-        sumatifPas: pas,
-        hafalanJuzAmmaScore: hafalan,
-        praktikSholat: sholat,
-        praktikWudhu: wudhu
-      });
     }
 
+    const normName = normalizeNameKey(rawNama);
+    if (normName) {
+      if (hintClass) {
+        const classMatch = students.find(
+          (s) => isClassMatch(s.kelasId, hintClass) && normalizeNameKey(s.nama) === normName
+        );
+        if (classMatch) return classMatch;
+      }
+      const globalMatches = students.filter((s) => normalizeNameKey(s.nama) === normName);
+      if (globalMatches.length === 1) return globalMatches[0];
+      if (globalMatches.length > 1 && !hintClass) return globalMatches[0];
+
+      if (hintClass) {
+        const compactTarget = compactAlphaNumName(rawNama);
+        if (compactTarget.length >= 4) {
+          const compactMatches = students.filter(
+            (s) => isClassMatch(s.kelasId, hintClass) && compactAlphaNumName(s.nama) === compactTarget
+          );
+          if (compactMatches.length === 1) return compactMatches[0];
+        }
+      }
+    }
+    return undefined;
+  };
+
+  const parseRekapSheetList = (
+    sheets: { sheetName: string; matrix: unknown[][] }[],
+    targetClassOverride?: string
+  ) => {
+    lastRekapSheetsRef.current = sheets;
+    if (sheets.length > 0) lastRekapMatrixRef.current = sheets[0].matrix;
+
+    const effectiveTarget = targetClassOverride ?? uploadTargetClass;
+    const parsedMap = new Map<string, RekapNilaiTotal>();
+    const skippedClasses = new Set<string>();
+    let totalRawRowsDetected = 0;
+
+    sheets.forEach(({ sheetName, matrix }) => {
+      const rows = matrix
+        .map((r) => (Array.isArray(r) ? r.map((c) => cellToCleanString(c)) : []))
+        .filter((r) => r.some((c) => c !== ""));
+
+      if (rows.length === 0) return;
+
+      const sheetMatchedClass =
+        availableClasses.find((c) => isClassMatch(c.id, sheetName))?.id || "";
+
+      const detected = detectRekapHeaderAt(rows, 0, 25);
+      let headerIdx = detected.headerIdx;
+      let colMap = detected.colMap;
+      let startRow = headerIdx >= 0 ? detected.startRow : 0;
+      let currentSectionClass = "";
+
+      for (let i = 0; i < startRow; i++) {
+        const hint = extractBannerClassHint(rows[i]);
+        if (hint) currentSectionClass = hint;
+      }
+
+      for (let i = startRow; i < rows.length; i++) {
+        const cols = rows[i];
+
+        const bannerHint = extractBannerClassHint(cols);
+        if (bannerHint) {
+          currentSectionClass = bannerHint;
+          continue;
+        }
+
+        // Re-detect mid-sheet section headers (e.g. Master Semua Kelas multi-table sheets)
+        const midCheck = detectRekapHeaderAt(rows, i, 1);
+        if (midCheck.headerIdx === i && midCheck.score >= 3 && midCheck.hasIdentityCol && midCheck.hasScoreCol) {
+          headerIdx = i;
+          colMap = midCheck.colMap;
+          if (midCheck.startRow > i + 1) i++;
+          continue;
+        }
+
+        const joinedLower = cols.join(" ").toLowerCase().trim();
+        if (
+          joinedLower.includes("rata-rata") ||
+          joinedLower.includes("nilai tertinggi") ||
+          joinedLower.includes("nilai terendah") ||
+          joinedLower.includes("=== kelompok") ||
+          /^(mengetahui|kepala upt|guru mata pelajaran|nip\.)/i.test(joinedLower) ||
+          joinedLower.includes("kepala upt smpn") ||
+          joinedLower.includes("rekapitulasi penilaian") ||
+          joinedLower.includes("kkm acuan")
+        ) {
+          continue;
+        }
+
+        let rawNisn = "";
+        let rawNama = "";
+        let rawKelas = "";
+        let noColOffset = 0;
+
+        if (headerIdx >= 0) {
+          rawNisn = colMap.nisn >= 0 ? cleanNisnCell(cols[colMap.nisn]) : "";
+          rawNama = colMap.nama >= 0 ? (cols[colMap.nama] || "").trim() : "";
+          rawKelas = colMap.kelas >= 0 ? (cols[colMap.kelas] || "").trim() : "";
+        } else {
+          const firstTrimmed = (cols[0] || "").trim();
+          const looksLikeRowNum = /^\d{1,3}\.?$/.test(firstTrimmed);
+          const col1LooksNisnOrEmpty = !cols[1] || cleanNisnCell(cols[1]).length >= 4 || /^\d+$/.test(cols[1].trim());
+          const col2HasLetters = /[a-zA-Z]{2,}/.test(cols[2] || "");
+          const hasNoCol = cols.length >= 6 && looksLikeRowNum && (col1LooksNisnOrEmpty || col2HasLetters);
+          noColOffset = hasNoCol ? 1 : 0;
+          rawNisn = cleanNisnCell(cols[noColOffset]);
+          rawNama = (cols[noColOffset + 1] || "").trim();
+          rawKelas = (cols[noColOffset + 2] || "").trim();
+        }
+
+        if (!rawNisn && !rawNama) continue;
+        if (
+          /^(no|nomor|nisn|nis|jumlah|total|rata-rata)$/i.test(rawNama) ||
+          /^(nama|nama siswa|peserta didik|nama lengkap)$/i.test(rawNama) ||
+          /^(nisn|nis|no)$/i.test(rawNisn)
+        ) {
+          continue;
+        }
+
+        totalRawRowsDetected++;
+
+        const rawNisnKey = normalizeNisnMatch(rawNisn);
+        const hintClass =
+          rawKelas ||
+          currentSectionClass ||
+          sheetMatchedClass ||
+          (effectiveTarget && effectiveTarget !== "Semua" ? effectiveTarget : "");
+
+        const matchedStudent = findMatchingStudentRecord(rawNisnKey, rawNama, hintClass);
+
+        const fallbackClass =
+          effectiveTarget && effectiveTarget !== "Semua"
+            ? effectiveTarget
+            : currentSectionClass ||
+              sheetMatchedClass ||
+              (selectedClass !== "Semua" ? selectedClass : classes[0]?.id || "VII-A");
+
+        const rawOrResolvedClass =
+          rawKelas ||
+          currentSectionClass ||
+          sheetMatchedClass ||
+          (effectiveTarget && effectiveTarget !== "Semua" ? effectiveTarget : matchedStudent?.kelasId) ||
+          fallbackClass;
+        const canonicalClass =
+          availableClasses.find((c) => isClassMatch(c.id, rawOrResolvedClass))?.id || rawOrResolvedClass;
+
+        if (
+          effectiveTarget &&
+          effectiveTarget !== "Semua" &&
+          !isClassMatch(canonicalClass, effectiveTarget)
+        ) {
+          skippedClasses.add(canonicalClass);
+          continue;
+        }
+
+        const finalKelas = canonicalClass;
+        const finalNama = matchedStudent?.nama || rawNama || `Siswa ${rawNisn}`;
+        const synthSlug = `${normalizeClassId(finalKelas)}_${compactAlphaNumName(finalNama)}`;
+        const finalNisn = matchedStudent?.nisn || rawNisn || `UPL_${synthSlug}`;
+        const finalNisnKey = getRekapIdentityKey({ siswaNisn: finalNisn, siswaNama: finalNama, kelasId: finalKelas }) || finalNisn;
+        const rawNameKey = normalizeNameKey(rawNama);
+
+        const existingRekap = rekapNilai.find(
+          (r) =>
+            getRekapIdentityKey(r) === finalNisnKey ||
+            (rawNameKey !== "" &&
+              normalizeNameKey(r.siswaNama) === rawNameKey &&
+              isClassMatch(r.kelasId, finalKelas))
+        );
+
+        let kuis = existingRekap?.formatifKuis ?? 0;
+        let tugas = existingRekap?.formatifTugas ?? 0;
+        let diskusi = existingRekap?.formatifDiskusi ?? 0;
+        let pts = existingRekap?.sumatifPts ?? 0;
+        let pas = existingRekap?.sumatifPas ?? 0;
+        let hafalan = existingRekap?.hafalanJuzAmmaScore ?? 0;
+        let sholat = existingRekap?.praktikSholat ?? 0;
+        let wudhu = existingRekap?.praktikWudhu ?? 0;
+
+        if (headerIdx >= 0) {
+          if (colMap.kuis >= 0 && hasScoreInput(cols[colMap.kuis])) {
+            kuis = clampScore(cols[colMap.kuis], kuis);
+          } else {
+            const filledUh = colMap.uhCols
+              .filter((cIdx) => cIdx >= 0 && hasScoreInput(cols[cIdx]))
+              .map((cIdx) => clampScore(cols[cIdx], 0));
+            const nonZeroUh = filledUh.filter((v) => v > 0);
+            if (nonZeroUh.length > 0) {
+              kuis = Math.round(nonZeroUh.reduce((a, b) => a + b, 0) / nonZeroUh.length);
+            } else if (filledUh.length > 0) {
+              kuis = 0;
+            } else if (colMap.rerataFormatif >= 0 && hasScoreInput(cols[colMap.rerataFormatif])) {
+              kuis = clampScore(cols[colMap.rerataFormatif], kuis);
+            }
+          }
+
+          if (colMap.tugas >= 0 && hasScoreInput(cols[colMap.tugas])) {
+            tugas = clampScore(cols[colMap.tugas], tugas);
+          } else {
+            const filledT = colMap.tCols
+              .filter((cIdx) => cIdx >= 0 && hasScoreInput(cols[cIdx]))
+              .map((cIdx) => clampScore(cols[cIdx], 0));
+            const nonZeroT = filledT.filter((v) => v > 0);
+            if (nonZeroT.length > 0) {
+              tugas = Math.round(nonZeroT.reduce((a, b) => a + b, 0) / nonZeroT.length);
+            } else if (filledT.length > 0) {
+              tugas = 0;
+            }
+          }
+
+          if (colMap.diskusi >= 0 && hasScoreInput(cols[colMap.diskusi])) diskusi = clampScore(cols[colMap.diskusi], diskusi);
+          if (colMap.pts >= 0 && hasScoreInput(cols[colMap.pts])) pts = clampScore(cols[colMap.pts], pts);
+          if (colMap.pas >= 0 && hasScoreInput(cols[colMap.pas])) pas = clampScore(cols[colMap.pas], pas);
+          if (colMap.hafalan >= 0 && hasScoreInput(cols[colMap.hafalan])) hafalan = clampScore(cols[colMap.hafalan], hafalan);
+          if (colMap.sholat >= 0 && hasScoreInput(cols[colMap.sholat])) sholat = clampScore(cols[colMap.sholat], sholat);
+          if (colMap.wudhu >= 0 && hasScoreInput(cols[colMap.wudhu])) wudhu = clampScore(cols[colMap.wudhu], wudhu);
+        } else {
+          if (hasScoreInput(cols[noColOffset + 3])) kuis = clampScore(cols[noColOffset + 3], kuis);
+          if (hasScoreInput(cols[noColOffset + 4])) tugas = clampScore(cols[noColOffset + 4], tugas);
+          if (hasScoreInput(cols[noColOffset + 5])) diskusi = clampScore(cols[noColOffset + 5], diskusi);
+          if (hasScoreInput(cols[noColOffset + 6])) pts = clampScore(cols[noColOffset + 6], pts);
+          if (hasScoreInput(cols[noColOffset + 7])) pas = clampScore(cols[noColOffset + 7], pas);
+          if (hasScoreInput(cols[noColOffset + 8])) hafalan = clampScore(cols[noColOffset + 8], hafalan);
+          if (hasScoreInput(cols[noColOffset + 9])) sholat = clampScore(cols[noColOffset + 9], sholat);
+          if (hasScoreInput(cols[noColOffset + 10])) wudhu = clampScore(cols[noColOffset + 10], wudhu);
+        }
+
+        parsedMap.set(finalNisnKey, {
+          siswaNisn: finalNisn,
+          siswaNama: finalNama,
+          kelasId: finalKelas,
+          formatifKuis: kuis,
+          formatifTugas: tugas,
+          formatifDiskusi: diskusi,
+          sumatifPts: pts,
+          sumatifPas: pas,
+          hafalanJuzAmmaScore: hafalan,
+          praktikSholat: sholat,
+          praktikWudhu: wudhu
+        });
+      }
+    });
+
+    const parsed = Array.from(parsedMap.values());
     if (parsed.length === 0) {
-      setUploadRekapError(
-        effectiveTarget && effectiveTarget !== "Semua"
-          ? `Tidak ditemukan baris nilai siswa untuk Kelas ${effectiveTarget}. Pilih "Semua Kelas" atau periksa kolom Kelas pada berkas.`
-          : "Tidak ditemukan baris nilai siswa yang valid. Gunakan template Excel/CSV yang tersedia."
-      );
+      setUploadRekapSkippedInfo(null);
+      if (effectiveTarget && effectiveTarget !== "Semua" && skippedClasses.size > 0) {
+        setUploadRekapError(
+          `Ditemukan ${totalRawRowsDetected} baris nilai untuk kelas ${Array.from(skippedClasses).join(", ")}, tidak sesuai filter Kelas ${effectiveTarget}.`
+        );
+      } else {
+        setUploadRekapError(
+          effectiveTarget && effectiveTarget !== "Semua"
+            ? `Tidak ditemukan baris nilai siswa untuk Kelas ${effectiveTarget}. Pilih "Semua Kelas" atau periksa kolom Kelas pada berkas.`
+            : "Tidak ditemukan baris nilai siswa yang valid. Gunakan template Excel/CSV yang tersedia."
+        );
+      }
       setUploadParsedRecords([]);
       return;
     }
 
+    if (effectiveTarget && effectiveTarget !== "Semua" && skippedClasses.size > 0) {
+      setUploadRekapSkippedInfo(
+        `Rombel lain (${Array.from(skippedClasses).join(", ")}) tidak dimuat karena filter target Kelas ${effectiveTarget}.`
+      );
+    } else {
+      setUploadRekapSkippedInfo(null);
+    }
     setUploadRekapError(null);
     setUploadParsedRecords(parsed);
   };
 
+  const parseRekapMatrixRows = (matrix: unknown[][], targetClassOverride?: string) => {
+    parseRekapSheetList([{ sheetName: "", matrix }], targetClassOverride);
+  };
+
   const parseRekapTextData = (text: string, targetClassOverride?: string) => {
-    const lines = text.split(/\r?\n/).filter((l) => l.trim() !== "");
-    const matrix = lines.map((line) => {
-      if (line.includes("\t")) return line.split("\t");
-      if (line.includes(";")) return line.split(";");
-      return line.split(",");
-    });
-    parseRekapMatrixRows(matrix, targetClassOverride);
+    const matrix = parseDelimitedTextToMatrix(text);
+    parseRekapSheetList([{ sheetName: "", matrix }], targetClassOverride);
   };
 
   const handleUploadRekapFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -445,17 +950,26 @@ export default function RekapNilai({
     const lowerName = file.name.toLowerCase();
     const reader = new FileReader();
 
-    if (lowerName.endsWith(".xlsx") || lowerName.endsWith(".xls")) {
+    if (
+      lowerName.endsWith(".xlsx") ||
+      lowerName.endsWith(".xls") ||
+      lowerName.endsWith(".xlsm") ||
+      lowerName.endsWith(".xlsb") ||
+      lowerName.endsWith(".ods")
+    ) {
       reader.onload = (ev) => {
         try {
           const data = new Uint8Array(ev.target?.result as ArrayBuffer);
           const wb = XLSX.read(data, { type: "array" });
-          const sheet = wb.Sheets[wb.SheetNames[0]];
-          const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: "" });
-          setUploadRekapRawText(`File Excel: ${file.name} (${matrix.length} baris)`);
-          parseRekapMatrixRows(matrix);
+          const sheets = wb.SheetNames.map((name) => ({
+            sheetName: name,
+            matrix: sheetToMatrixWithMerges(wb.Sheets[name])
+          })).filter((s) => s.matrix.length > 0);
+          const totalRows = sheets.reduce((sum, s) => sum + s.matrix.length, 0);
+          setUploadRekapRawText(`File Excel: ${file.name} (${sheets.length} sheet, ${totalRows} baris)`);
+          parseRekapSheetList(sheets);
         } catch {
-          setUploadRekapError("Gagal membaca file Excel. Pastikan format .xlsx atau .xls valid.");
+          setUploadRekapError("Gagal membaca file Excel. Pastikan format .xlsx/.xls/.ods valid dan tidak terproteksi.");
         }
       };
       reader.readAsArrayBuffer(file);
@@ -569,11 +1083,13 @@ export default function RekapNilai({
       uploadParsedRecords.forEach((rec) => onUpdateNilai(rec));
     }
     const count = uploadParsedRecords.length;
+    const distinctClasses = new Set(uploadParsedRecords.map((r) => normalizeClassId(r.kelasId)));
     if (uploadTargetClass && uploadTargetClass !== "Semua") {
       setSelectedClass(uploadTargetClass);
     } else if (
-      selectedClass !== "Semua" &&
-      !uploadParsedRecords.some((r) => isClassMatch(r.kelasId, selectedClass))
+      distinctClasses.size > 1 ||
+      (selectedClass !== "Semua" &&
+        !uploadParsedRecords.some((r) => isClassMatch(r.kelasId, selectedClass)))
     ) {
       setSelectedClass("Semua");
     }
@@ -581,8 +1097,10 @@ export default function RekapNilai({
     setUploadRekapRawText("");
     setUploadParsedRecords([]);
     setUploadRekapError(null);
+    setUploadRekapSkippedInfo(null);
     lastRekapMatrixRef.current = null;
-    showRekapToast(`Berhasil mengunggah dan menyimpan ${count} data rekap nilai siswa!`);
+    lastRekapSheetsRef.current = null;
+    showRekapToast(`Berhasil mengunggah dan menyimpan ${count} data rekap nilai siswa secara permanen!`);
   };
   const [printTanggalCetakLms, setPrintTanggalCetakLms] = useState<string>(() => {
     const now = new Date();
@@ -656,18 +1174,22 @@ export default function RekapNilai({
   }, [students, selectedClass, classes]);
 
   const mergedRecords: RekapNilaiTotal[] = useMemo(() => {
-    const validClassIds = (classes || []).map((c) => c.id);
     const seenKeys = new Set<string>();
     const list: RekapNilaiTotal[] = [];
 
     classStudents.forEach((st) => {
-      const cleanNisn = (st.nisn || "").trim();
-      const normKey = normalizeNisnMatch(cleanNisn) || cleanNisn;
+      const idKey = getRekapIdentityKey({ siswaNisn: st.nisn, siswaNama: st.nama, kelasId: st.kelasId });
       const existing = rekapNilai.find(
-        (r) => (normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim()) === normKey
+        (r) =>
+          (idKey && getRekapIdentityKey(r) === idKey) ||
+          (normalizeNameKey(r.siswaNama) !== "" &&
+            normalizeNameKey(r.siswaNama) === normalizeNameKey(st.nama) &&
+            isClassMatch(r.kelasId, st.kelasId))
       );
-      if (normKey) seenKeys.add(normKey);
+      if (idKey) seenKeys.add(idKey);
       if (existing) {
+        const existingKey = getRekapIdentityKey(existing);
+        if (existingKey) seenKeys.add(existingKey);
         list.push({
           ...existing,
           siswaNisn: st.nisn,
@@ -691,18 +1213,14 @@ export default function RekapNilai({
       }
     });
 
-    // Include uploaded rekap records whose NISN isn't in Data Siswa yet
+    // Include ALL uploaded rekap records whose identity isn't in classStudents yet
     rekapNilai.forEach((r) => {
-      const normKey = normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim();
-      if (!normKey || seenKeys.has(normKey)) return;
+      const idKey = getRekapIdentityKey(r);
+      if (!idKey || seenKeys.has(idKey)) return;
       const classMatchesFilter =
-        selectedClass === "Semua"
-          ? validClassIds.length === 0 ||
-            validClassIds.some((cId) => isClassMatch(r.kelasId, cId)) ||
-            (r.siswaNisn || "").startsWith("UPL_")
-          : isClassMatch(r.kelasId, selectedClass);
+        selectedClass === "Semua" ? true : isClassMatch(r.kelasId, selectedClass);
       if (classMatchesFilter) {
-        seenKeys.add(normKey);
+        seenKeys.add(idKey);
         list.push(r);
       }
     });
@@ -713,15 +1231,14 @@ export default function RekapNilai({
   // Ensure any students missing from rekapNilai are automatically registered and saved in one batch
   useEffect(() => {
     if (!students || students.length === 0) return;
-    const existingNisns = new Set(
-      rekapNilai.map((r) => normalizeNisnMatch(r.siswaNisn) || (r.siswaNisn || "").trim()).filter(Boolean)
+    const existingKeys = new Set(
+      rekapNilai.map((r) => getRekapIdentityKey(r)).filter(Boolean)
     );
     const missingRecords: RekapNilaiTotal[] = [];
     students.forEach((st, idx) => {
-      const cleanNisn = (st.nisn || "").trim();
-      const normKey = normalizeNisnMatch(cleanNisn) || cleanNisn;
-      if (!normKey || existingNisns.has(normKey)) return;
-      existingNisns.add(normKey);
+      const idKey = getRekapIdentityKey({ siswaNisn: st.nisn, siswaNama: st.nama, kelasId: st.kelasId });
+      if (!idKey || existingKeys.has(idKey)) return;
+      existingKeys.add(idKey);
       const baseScore = 78 + ((idx * 3) % 15);
       missingRecords.push({
         siswaNisn: st.nisn,
@@ -888,9 +1405,17 @@ export default function RekapNilai({
 
     const allUnified = getUnifiedRekapNilaiList(rekapNilai, students);
     const validClassIds = (classes || []).map((c) => c.id);
-    const unifiedList = allUnified.filter((r) => validClassIds.some((cId) => isClassMatch(r.kelasId, cId)));
-    const inputtedClasses = (classes || [])
-      .map((c) => c.id)
+    const unifiedList = allUnified.filter(
+      (r) =>
+        validClassIds.length === 0 ||
+        validClassIds.some((cId) => isClassMatch(r.kelasId, cId)) ||
+        (r.siswaNisn || "").toUpperCase().startsWith("UPL_")
+    );
+    const extraClassesFromUpload = unifiedList
+      .map((r) => (r.kelasId || "").trim())
+      .filter((cId) => cId && !validClassIds.some((vc) => isClassMatch(vc, cId)));
+    const candidateClasses = Array.from(new Set([...validClassIds, ...extraClassesFromUpload]));
+    const inputtedClasses = candidateClasses
       .filter((cId) => unifiedList.some((r) => isClassMatch(r.kelasId, cId)))
       .sort();
 
@@ -904,11 +1429,11 @@ export default function RekapNilai({
 
       inputtedClasses.forEach((cId) => {
         const classRekap = unifiedList
-          .filter((r) => r.kelasId === cId)
+          .filter((r) => isClassMatch(r.kelasId, cId))
           .sort((a, b) => a.siswaNama.localeCompare(b.siswaNama, "id", { sensitivity: "base" }));
         if (classRekap.length === 0) return;
 
-        const wali = classes.find((c) => c.id === cId)?.waliKelasNama || "-";
+        const wali = classes.find((c) => isClassMatch(c.id, cId))?.waliKelasNama || "-";
         masterRows.push([`=== KELOMPOK ROMBEL KELAS ${cId} (Wali Kelas: ${wali} • Total: ${classRekap.length} Siswa) ===`]);
         masterRows.push(headers);
 
@@ -934,11 +1459,11 @@ export default function RekapNilai({
       // Tab 2..N: Individual sheet for each inputted class
       inputtedClasses.forEach((cId) => {
         const classRekap = unifiedList
-          .filter((r) => r.kelasId === cId)
+          .filter((r) => isClassMatch(r.kelasId, cId))
           .sort((a, b) => a.siswaNama.localeCompare(b.siswaNama, "id", { sensitivity: "base" }));
         if (classRekap.length === 0) return;
 
-        const wali = classes.find((c) => c.id === cId)?.waliKelasNama || "-";
+        const wali = classes.find((c) => isClassMatch(c.id, cId))?.waliKelasNama || "-";
         const classRows: (string | number)[][] = [
           [`BUKU REKAPITULASI NILAI PAI & BUDI PEKERTI - KELAS ${cId}`],
           ["UPT SMP NEGERI 2 REBANG TANGKAS"],
@@ -962,9 +1487,9 @@ export default function RekapNilai({
       });
     } else {
       const classRekap = unifiedList
-        .filter((r) => r.kelasId === selectedClass)
+        .filter((r) => isClassMatch(r.kelasId, selectedClass))
         .sort((a, b) => a.siswaNama.localeCompare(b.siswaNama, "id", { sensitivity: "base" }));
-      const wali = classes.find((c) => c.id === selectedClass)?.waliKelasNama || "-";
+      const wali = classes.find((c) => isClassMatch(c.id, selectedClass))?.waliKelasNama || "-";
 
       const rows: (string | number)[][] = [
         [`BUKU REKAPITULASI NILAI PAI & BUDI PEKERTI - KELAS ${selectedClass}`],
@@ -1469,7 +1994,7 @@ export default function RekapNilai({
                     required
                     value={lmsScore}
                     onChange={(e) => setLmsScore(Number(e.target.value))}
-                    className="w-full p-2.5 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-1 focus:ring-emerald-500 font-bold"
+                    className="score-input w-full p-2.5 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-1 focus:ring-emerald-500 font-extrabold text-slate-900"
                   />
                 </div>
 
@@ -1564,8 +2089,10 @@ export default function RekapNilai({
                 type="button"
                 onClick={() => {
                   setUploadRekapError(null);
+                  setUploadRekapSkippedInfo(null);
                   setUploadTargetClass(selectedClass);
                   lastRekapMatrixRef.current = null;
+                  lastRekapSheetsRef.current = null;
                   setIsUploadRekapOpen(true);
                 }}
                 className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-md shadow-xs flex items-center justify-center gap-1.5 transition cursor-pointer w-full sm:w-auto whitespace-nowrap"
@@ -1692,10 +2219,10 @@ export default function RekapNilai({
                               value={editedRecord?.[item.key] ?? 0}
                               onFocus={(e) => e.target.select()}
                               onChange={(e) => setEditedRecord({ ...editedRecord!, [item.key]: parseCardScore(e.target.value) })}
-                              className="w-full p-0.5 mt-0.5 border border-emerald-400 rounded text-center text-xs font-bold bg-white"
+                              className="score-input w-full h-8 px-1 mt-1 border border-emerald-400 rounded-md text-center text-[13px] font-extrabold text-slate-900 bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
                             />
                           ) : (
-                            <span className={`text-xs font-black ${item.val < 75 ? "text-red-600" : "text-slate-800"}`}>
+                            <span className={`block mt-0.5 text-sm font-black tabular-nums ${item.val < 75 ? "text-red-600" : "text-slate-900"}`}>
                               {item.val}
                             </span>
                           )}
@@ -1760,14 +2287,14 @@ export default function RekapNilai({
                 <th className="p-3 w-28">NISN</th>
                 <th className="p-3 min-w-[150px] md:sticky md:left-0 bg-slate-50 z-10">Nama Siswa</th>
                 <th className="p-3 text-center w-20">Kelas</th>
-                <th className="p-3 text-center bg-blue-50/20 text-blue-700">Kuis (Form)</th>
-                <th className="p-3 text-center bg-blue-50/20 text-blue-700">Tugas (Form)</th>
-                <th className="p-3 text-center bg-blue-50/20 text-blue-700">Diskusi (Form)</th>
-                <th className="p-3 text-center bg-amber-50/10 text-amber-800">PTS (Sum)</th>
-                <th className="p-3 text-center bg-amber-50/10 text-amber-800">PAS (Sum)</th>
-                <th className="p-3 text-center bg-emerald-50/10 text-emerald-800">Hafalan Juz Amma</th>
-                <th className="p-3 text-center bg-emerald-50/10 text-emerald-800">Praktik Sholat</th>
-                <th className="p-3 text-center bg-emerald-50/10 text-emerald-800">Praktik Wudhu</th>
+                <th className="p-3 text-center min-w-[78px] bg-blue-50/20 text-blue-700">Kuis (Form)</th>
+                <th className="p-3 text-center min-w-[78px] bg-blue-50/20 text-blue-700">Tugas (Form)</th>
+                <th className="p-3 text-center min-w-[78px] bg-blue-50/20 text-blue-700">Diskusi (Form)</th>
+                <th className="p-3 text-center min-w-[78px] bg-amber-50/10 text-amber-800">PTS (Sum)</th>
+                <th className="p-3 text-center min-w-[78px] bg-amber-50/10 text-amber-800">PAS (Sum)</th>
+                <th className="p-3 text-center min-w-[84px] bg-emerald-50/10 text-emerald-800">Hafalan Juz Amma</th>
+                <th className="p-3 text-center min-w-[78px] bg-emerald-50/10 text-emerald-800">Praktik Sholat</th>
+                <th className="p-3 text-center min-w-[78px] bg-emerald-50/10 text-emerald-800">Praktik Wudhu</th>
                 <th className="p-3 text-center">Aksi</th>
               </tr>
             </thead>
@@ -1801,7 +2328,7 @@ export default function RekapNilai({
                     </td>
 
                     {/* Formative Kuis */}
-                    <td className="p-3 text-center bg-blue-50/10">
+                    <td className="p-2.5 text-center bg-blue-50/10">
                       {isEditing ? (
                         <input
                           type="number"
@@ -1811,15 +2338,15 @@ export default function RekapNilai({
                           onFocus={(e) => e.target.select()}
                           onKeyDown={handleEditKeyDown}
                           onChange={(e) => setEditedRecord({ ...editedRecord!, formatifKuis: parseInputScore(e.target.value) })}
-                          className="w-12 p-1 border border-emerald-400 rounded text-center text-xs font-bold bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                          className="score-input w-16 h-8 px-1.5 border border-emerald-400 rounded-md text-center text-[13px] font-extrabold text-slate-900 bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
                         />
                       ) : (
-                        rec.formatifKuis
+                        <span className="text-[13px] font-bold text-slate-900 tabular-nums">{rec.formatifKuis}</span>
                       )}
                     </td>
 
                     {/* Formative Tugas */}
-                    <td className="p-3 text-center bg-blue-50/10">
+                    <td className="p-2.5 text-center bg-blue-50/10">
                       {isEditing ? (
                         <input
                           type="number"
@@ -1829,15 +2356,15 @@ export default function RekapNilai({
                           onFocus={(e) => e.target.select()}
                           onKeyDown={handleEditKeyDown}
                           onChange={(e) => setEditedRecord({ ...editedRecord!, formatifTugas: parseInputScore(e.target.value) })}
-                          className="w-12 p-1 border border-emerald-400 rounded text-center text-xs font-bold bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                          className="score-input w-16 h-8 px-1.5 border border-emerald-400 rounded-md text-center text-[13px] font-extrabold text-slate-900 bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
                         />
                       ) : (
-                        rec.formatifTugas
+                        <span className="text-[13px] font-bold text-slate-900 tabular-nums">{rec.formatifTugas}</span>
                       )}
                     </td>
 
                     {/* Formative Diskusi */}
-                    <td className="p-3 text-center bg-blue-50/10">
+                    <td className="p-2.5 text-center bg-blue-50/10">
                       {isEditing ? (
                         <input
                           type="number"
@@ -1847,15 +2374,15 @@ export default function RekapNilai({
                           onFocus={(e) => e.target.select()}
                           onKeyDown={handleEditKeyDown}
                           onChange={(e) => setEditedRecord({ ...editedRecord!, formatifDiskusi: parseInputScore(e.target.value) })}
-                          className="w-12 p-1 border border-emerald-400 rounded text-center text-xs font-bold bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                          className="score-input w-16 h-8 px-1.5 border border-emerald-400 rounded-md text-center text-[13px] font-extrabold text-slate-900 bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
                         />
                       ) : (
-                        rec.formatifDiskusi
+                        <span className="text-[13px] font-bold text-slate-900 tabular-nums">{rec.formatifDiskusi}</span>
                       )}
                     </td>
 
                     {/* Sumative PTS */}
-                    <td className="p-3 text-center bg-amber-50/5">
+                    <td className="p-2.5 text-center bg-amber-50/5">
                       {isEditing ? (
                         <input
                           type="number"
@@ -1865,15 +2392,15 @@ export default function RekapNilai({
                           onFocus={(e) => e.target.select()}
                           onKeyDown={handleEditKeyDown}
                           onChange={(e) => setEditedRecord({ ...editedRecord!, sumatifPts: parseInputScore(e.target.value) })}
-                          className="w-12 p-1 border border-amber-400 rounded text-center text-xs font-bold bg-white focus:outline-none focus:ring-1 focus:ring-amber-500"
+                          className="score-input w-16 h-8 px-1.5 border border-amber-400 rounded-md text-center text-[13px] font-extrabold text-slate-900 bg-white focus:outline-none focus:ring-1 focus:ring-amber-500"
                         />
                       ) : (
-                        rec.sumatifPts
+                        <span className="text-[13px] font-bold text-slate-900 tabular-nums">{rec.sumatifPts}</span>
                       )}
                     </td>
 
                     {/* Sumative PAS */}
-                    <td className="p-3 text-center bg-amber-50/5">
+                    <td className="p-2.5 text-center bg-amber-50/5">
                       {isEditing ? (
                         <input
                           type="number"
@@ -1883,15 +2410,15 @@ export default function RekapNilai({
                           onFocus={(e) => e.target.select()}
                           onKeyDown={handleEditKeyDown}
                           onChange={(e) => setEditedRecord({ ...editedRecord!, sumatifPas: parseInputScore(e.target.value) })}
-                          className="w-12 p-1 border border-amber-400 rounded text-center text-xs font-bold bg-white focus:outline-none focus:ring-1 focus:ring-amber-500"
+                          className="score-input w-16 h-8 px-1.5 border border-amber-400 rounded-md text-center text-[13px] font-extrabold text-slate-900 bg-white focus:outline-none focus:ring-1 focus:ring-amber-500"
                         />
                       ) : (
-                        rec.sumatifPas
+                        <span className="text-[13px] font-bold text-slate-900 tabular-nums">{rec.sumatifPas}</span>
                       )}
                     </td>
 
                     {/* Juz Amma recitation */}
-                    <td className="p-3 text-center bg-emerald-50/5 font-bold text-emerald-800">
+                    <td className="p-2.5 text-center bg-emerald-50/5 font-bold text-emerald-800">
                       {isEditing ? (
                         <input
                           type="number"
@@ -1901,11 +2428,11 @@ export default function RekapNilai({
                           onFocus={(e) => e.target.select()}
                           onKeyDown={handleEditKeyDown}
                           onChange={(e) => setEditedRecord({ ...editedRecord!, hafalanJuzAmmaScore: parseInputScore(e.target.value) })}
-                          className="w-12 p-1 border border-emerald-400 rounded text-center text-xs font-bold bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                          className="score-input w-16 h-8 px-1.5 border border-emerald-400 rounded-md text-center text-[13px] font-extrabold text-slate-900 bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
                         />
                       ) : (
                         <div className="flex flex-col items-center">
-                          <span>{rec.hafalanJuzAmmaScore}</span>
+                          <span className="text-[13px] font-bold text-emerald-800 tabular-nums">{rec.hafalanJuzAmmaScore}</span>
                           {recKhusus && (
                             <span className="text-[8px] text-slate-400 font-medium font-sans">
                               {recKhusus.surahJuzAmma} ({recKhusus.kelancaran === "Lancar" ? "Lcr" : "Sdg"})
@@ -1916,7 +2443,7 @@ export default function RekapNilai({
                     </td>
 
                     {/* Practice Sholat */}
-                    <td className="p-3 text-center bg-emerald-50/5">
+                    <td className="p-2.5 text-center bg-emerald-50/5">
                       {isEditing ? (
                         <input
                           type="number"
@@ -1926,15 +2453,15 @@ export default function RekapNilai({
                           onFocus={(e) => e.target.select()}
                           onKeyDown={handleEditKeyDown}
                           onChange={(e) => setEditedRecord({ ...editedRecord!, praktikSholat: parseInputScore(e.target.value) })}
-                          className="w-12 p-1 border border-emerald-400 rounded text-center text-xs font-bold bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                          className="score-input w-16 h-8 px-1.5 border border-emerald-400 rounded-md text-center text-[13px] font-extrabold text-slate-900 bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
                         />
                       ) : (
-                        rec.praktikSholat
+                        <span className="text-[13px] font-bold text-slate-900 tabular-nums">{rec.praktikSholat}</span>
                       )}
                     </td>
 
                     {/* Practice Wudhu */}
-                    <td className="p-3 text-center bg-emerald-50/5">
+                    <td className="p-2.5 text-center bg-emerald-50/5">
                       {isEditing ? (
                         <input
                           type="number"
@@ -1944,10 +2471,10 @@ export default function RekapNilai({
                           onFocus={(e) => e.target.select()}
                           onKeyDown={handleEditKeyDown}
                           onChange={(e) => setEditedRecord({ ...editedRecord!, praktikWudhu: parseInputScore(e.target.value) })}
-                          className="w-12 p-1 border border-emerald-400 rounded text-center text-xs font-bold bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                          className="score-input w-16 h-8 px-1.5 border border-emerald-400 rounded-md text-center text-[13px] font-extrabold text-slate-900 bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
                         />
                       ) : (
-                        rec.praktikWudhu
+                        <span className="text-[13px] font-bold text-slate-900 tabular-nums">{rec.praktikWudhu}</span>
                       )}
                     </td>
 
@@ -2334,7 +2861,9 @@ export default function RekapNilai({
                   setUploadRekapRawText("");
                   setUploadParsedRecords([]);
                   setUploadRekapError(null);
+                  setUploadRekapSkippedInfo(null);
                   lastRekapMatrixRef.current = null;
+                  lastRekapSheetsRef.current = null;
                 }}
                 className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 transition shrink-0"
               >
@@ -2361,7 +2890,9 @@ export default function RekapNilai({
                   onChange={(e) => {
                     const nextCls = e.target.value;
                     setUploadTargetClass(nextCls);
-                    if (lastRekapMatrixRef.current) {
+                    if (lastRekapSheetsRef.current) {
+                      parseRekapSheetList(lastRekapSheetsRef.current, nextCls);
+                    } else if (lastRekapMatrixRef.current) {
                       parseRekapMatrixRows(lastRekapMatrixRef.current, nextCls);
                     } else if (uploadRekapRawText.trim() && !uploadRekapRawText.startsWith("File Excel:")) {
                       parseRekapTextData(uploadRekapRawText, nextCls);
@@ -2442,15 +2973,15 @@ export default function RekapNilai({
                   </div>
                   <div>
                     <span className="block font-bold text-slate-800 text-sm">
-                      Pilih berkas nilai (.xlsx, .xls, .csv, atau .txt)
+                      Pilih berkas nilai (.xlsx, .xls, .ods, .csv, atau .txt)
                     </span>
                     <span className="text-[11px] text-slate-400">
-                      Bisa langsung mengunggah file hasil Unduh Template atau file hasil Ekspor ERapor
+                      Bisa langsung mengunggah file hasil Unduh Template, Ekspor ERapor, atau file Excel multi-sheet
                     </span>
                   </div>
                   <input
                     type="file"
-                    accept=".xlsx,.xls,.csv,.txt"
+                    accept=".xlsx,.xls,.xlsm,.xlsb,.ods,.csv,.txt"
                     onChange={handleUploadRekapFile}
                     className="block w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-blue-600 file:text-white hover:file:bg-blue-700 file:cursor-pointer cursor-pointer"
                   />
@@ -2464,6 +2995,8 @@ export default function RekapNilai({
                     rows={5}
                     value={uploadRekapRawText}
                     onChange={(e) => {
+                      lastRekapSheetsRef.current = null;
+                      lastRekapMatrixRef.current = null;
                       setUploadRekapRawText(e.target.value);
                       parseRekapTextData(e.target.value);
                     }}
@@ -2474,9 +3007,56 @@ export default function RekapNilai({
               )}
 
               {uploadRekapError && (
-                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl flex items-center gap-2 font-medium">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{uploadRekapError}</span>
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 font-medium">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{uploadRekapError}</span>
+                  </div>
+                  {uploadTargetClass !== "Semua" && (lastRekapSheetsRef.current || lastRekapMatrixRef.current || uploadRekapRawText.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUploadTargetClass("Semua");
+                        if (lastRekapSheetsRef.current) {
+                          parseRekapSheetList(lastRekapSheetsRef.current, "Semua");
+                        } else if (lastRekapMatrixRef.current) {
+                          parseRekapMatrixRows(lastRekapMatrixRef.current, "Semua");
+                        } else if (uploadRekapRawText.trim()) {
+                          parseRekapTextData(uploadRekapRawText, "Semua");
+                        }
+                      }}
+                      className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold rounded-lg shrink-0 cursor-pointer"
+                    >
+                      Muat Semua Kelas dari Berkas
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {uploadRekapSkippedInfo && !uploadRekapError && (
+                <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 font-medium">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+                    <span>{uploadRekapSkippedInfo}</span>
+                  </div>
+                  {(lastRekapSheetsRef.current || lastRekapMatrixRef.current || uploadRekapRawText.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUploadTargetClass("Semua");
+                        if (lastRekapSheetsRef.current) {
+                          parseRekapSheetList(lastRekapSheetsRef.current, "Semua");
+                        } else if (lastRekapMatrixRef.current) {
+                          parseRekapMatrixRows(lastRekapMatrixRef.current, "Semua");
+                        } else if (uploadRekapRawText.trim()) {
+                          parseRekapTextData(uploadRekapRawText, "Semua");
+                        }
+                      }}
+                      className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold rounded-lg shrink-0 cursor-pointer"
+                    >
+                      Muat Semua Kelas dari Berkas
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -2494,14 +3074,14 @@ export default function RekapNilai({
                           <th className="p-2">NISN</th>
                           <th className="p-2">Nama Siswa</th>
                           <th className="p-2">Kelas</th>
-                          <th className="p-2 text-center">Kuis</th>
-                          <th className="p-2 text-center">Tugas</th>
-                          <th className="p-2 text-center">Diskusi</th>
-                          <th className="p-2 text-center">PTS</th>
-                          <th className="p-2 text-center">PAS</th>
-                          <th className="p-2 text-center">Hafalan</th>
-                          <th className="p-2 text-center">Sholat</th>
-                          <th className="p-2 text-center">Wudhu</th>
+                          <th className="p-2 text-center min-w-[54px]">Kuis</th>
+                          <th className="p-2 text-center min-w-[54px]">Tugas</th>
+                          <th className="p-2 text-center min-w-[54px]">Diskusi</th>
+                          <th className="p-2 text-center min-w-[54px]">PTS</th>
+                          <th className="p-2 text-center min-w-[54px]">PAS</th>
+                          <th className="p-2 text-center min-w-[58px]">Hafalan</th>
+                          <th className="p-2 text-center min-w-[54px]">Sholat</th>
+                          <th className="p-2 text-center min-w-[54px]">Wudhu</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -2515,14 +3095,14 @@ export default function RekapNilai({
                                 {rec.kelasId}
                               </span>
                             </td>
-                            <td className="p-2 text-center font-semibold">{rec.formatifKuis}</td>
-                            <td className="p-2 text-center font-semibold">{rec.formatifTugas}</td>
-                            <td className="p-2 text-center font-semibold">{rec.formatifDiskusi}</td>
-                            <td className="p-2 text-center font-semibold">{rec.sumatifPts}</td>
-                            <td className="p-2 text-center font-semibold">{rec.sumatifPas}</td>
-                            <td className="p-2 text-center font-semibold text-emerald-700">{rec.hafalanJuzAmmaScore}</td>
-                            <td className="p-2 text-center font-semibold">{rec.praktikSholat}</td>
-                            <td className="p-2 text-center font-semibold">{rec.praktikWudhu}</td>
+                            <td className="p-2 text-center text-xs font-extrabold text-slate-900 tabular-nums">{rec.formatifKuis}</td>
+                            <td className="p-2 text-center text-xs font-extrabold text-slate-900 tabular-nums">{rec.formatifTugas}</td>
+                            <td className="p-2 text-center text-xs font-extrabold text-slate-900 tabular-nums">{rec.formatifDiskusi}</td>
+                            <td className="p-2 text-center text-xs font-extrabold text-slate-900 tabular-nums">{rec.sumatifPts}</td>
+                            <td className="p-2 text-center text-xs font-extrabold text-slate-900 tabular-nums">{rec.sumatifPas}</td>
+                            <td className="p-2 text-center text-xs font-extrabold text-emerald-700 tabular-nums">{rec.hafalanJuzAmmaScore}</td>
+                            <td className="p-2 text-center text-xs font-extrabold text-slate-900 tabular-nums">{rec.praktikSholat}</td>
+                            <td className="p-2 text-center text-xs font-extrabold text-slate-900 tabular-nums">{rec.praktikWudhu}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -2546,6 +3126,9 @@ export default function RekapNilai({
                     setUploadRekapRawText("");
                     setUploadParsedRecords([]);
                     setUploadRekapError(null);
+                    setUploadRekapSkippedInfo(null);
+                    lastRekapMatrixRef.current = null;
+                    lastRekapSheetsRef.current = null;
                   }}
                   className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl transition text-xs"
                 >

@@ -1479,8 +1479,11 @@ export class DataService {
     const list = loadFromStorage(STORAGE_KEYS.REKAP_NILAI, defaultRekapNilai);
     const students = this.getSiswa();
     const normNisn = (raw?: string) => {
-      const d = (raw || "").replace(/[^0-9]/g, "");
-      return d ? d.replace(/^0+/, "") || "0" : (raw || "").trim().toLowerCase();
+      const trimmed = (raw || "").trim();
+      if (!trimmed) return "";
+      if (trimmed.toUpperCase().startsWith("UPL_")) return trimmed.toLowerCase();
+      const d = trimmed.replace(/[^0-9]/g, "");
+      return d ? d.replace(/^0+/, "") || "" : trimmed.toLowerCase();
     };
     const existingNisns = new Set<string>();
     list.forEach((r) => {
@@ -1546,8 +1549,11 @@ export class DataService {
     const list = loadFromStorage(STORAGE_KEYS.NILAI_PARALEL, defaultNilaiSemesterParalel);
     const students = this.getSiswa();
     const normNisn = (raw?: string) => {
-      const d = (raw || "").replace(/[^0-9]/g, "");
-      return d ? d.replace(/^0+/, "") || "0" : (raw || "").trim().toLowerCase();
+      const trimmed = (raw || "").trim();
+      if (!trimmed) return "";
+      if (trimmed.toUpperCase().startsWith("UPL_")) return trimmed.toLowerCase();
+      const d = trimmed.replace(/[^0-9]/g, "");
+      return d ? d.replace(/^0+/, "") || "" : trimmed.toLowerCase();
     };
     const existingNisns = new Set<string>();
     list
